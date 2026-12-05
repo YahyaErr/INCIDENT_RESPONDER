@@ -7,6 +7,7 @@ import httpx
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
+from common import tracing
 from common.app import create_app
 from common.config import BaseServiceSettings
 from common.http import make_client
@@ -35,15 +36,17 @@ PAYMENTS_ROOT_PATHS = {"pay", "refund"}
 
 @asynccontextmanager
 async def lifespan(app):
-    app.state.client = make_client(settings)
+    # One client per upstream so client metrics carry target=<upstream>.
+    app.state.clients = {
+        upstream: make_client(settings, upstream, url) for upstream, url, _ in ROUTES.values()
+    }
     yield
-    await app.state.client.aclose()
+    for client in app.state.clients.values():
+        await client.aclose()
 
 
 async def downstreams_healthy() -> None:
-    results = await asyncio.gather(
-        *(app.state.client.get(f"{url}/health") for _, url, _ in ROUTES.values())
-    )
+    results = await asyncio.gather(*(c.get("/health") for c in app.state.clients.values()))
     for r in results:
         r.raise_for_status()
 
@@ -63,15 +66,17 @@ async def proxy(service: str, request: Request, path: str = ""):
     route = ROUTES.get(service)
     if route is None:
         return _error(404, "unknown_route", service, f"no such API: /api/{service}")
-    upstream, base_url, prefix = route
+    upstream, _, prefix = route
+    # Low-cardinality route label for the catch-all proxy, e.g. /api/orders/*
+    tracing.set_route_label(f"/api/{service}" + ("/*" if path else ""))
     if service == "payments" and path in PAYMENTS_ROOT_PATHS:
         target = f"/{path}"
     else:
         target = f"{prefix}/{path}" if path else prefix
     try:
-        r = await app.state.client.request(
+        r = await app.state.clients[upstream].request(
             request.method,
-            f"{base_url}{target}",
+            target,
             params=request.query_params,
             content=await request.body(),
             headers={"content-type": request.headers.get("content-type", "application/json")},

@@ -1,3 +1,3 @@
 # alloy
 
-Grafana Alloy config shipping container logs to Loki. (Phase 2)
+Grafana Alloy: discovers this project's containers via the Docker socket (read-only), parses JSON log lines, labels only `service` and `level`; `trace_id`/`route` become structured metadata.

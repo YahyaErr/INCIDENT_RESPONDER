@@ -1,0 +1,32 @@
+# Service level objectives. The agent reads this file.
+# Alert thresholds in infra/prometheus/rules/ MUST match these values:
+#   latency/error SLOs -> slo:* recording rules in rules/recording.yml
+#   notifier thresholds -> QueueBacklog / NotifierStalled in rules/alerts.yml
+# Probe routes (/health, /ready) are excluded from all SLIs.
+# Error ratio = 5xx responses / all responses, over 1m windows.
+# Error and latency alerts only fire when the service serves > 0.2 req/s of real traffic.
+
+services:
+  gateway:
+    latency_p95_seconds: 0.30
+    error_ratio_max: 0.01
+  orders:
+    latency_p95_seconds: 0.30
+    error_ratio_max: 0.01
+  inventory:
+    latency_p95_seconds: 0.15
+    error_ratio_max: 0.01
+  payments:
+    latency_p95_seconds: 0.25
+    error_ratio_max: 0.01
+  notifier:
+    queue_depth_max: 100              # QueueBacklog: above this and still growing for 5m
+    max_seconds_without_job: 120      # NotifierStalled: jobs queued, none processed for this long
+  mock-provider:
+    external: true                    # not our SLO; watched through payments' calls to it
+    provider_error_ratio_max: 0.10    # ProviderErrors
+
+# Load-test gate (k6, infra/k6/load.js), stricter than the alerting SLOs:
+load_test:
+  http_req_failed_max: 0.001
+  latency_p95_seconds: 0.30

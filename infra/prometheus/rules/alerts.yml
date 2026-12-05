@@ -1,0 +1,195 @@
+# Alert rules. Thresholds MUST match catalog/slos.yaml (latency/error SLOs are read from the
+# slo:* recording rules; queue thresholds are repeated here and in slos.yaml).
+#
+# Every alert has labels {severity, service, category} and annotations
+# {summary, description, runbook_url, dashboard}. `category` names the runbook file
+# catalog/runbooks/<category>.md (written in Phase 3).
+groups:
+  - name: availability
+    rules:
+      - alert: ServiceDown
+        expr: up{job="services"} == 0
+        for: 1m
+        labels: { severity: critical, category: availability }
+        annotations:
+          summary: "{{ $labels.service }} is down"
+          description: "Prometheus cannot scrape {{ $labels.service }} ({{ $labels.instance }}) for 1m: the process or container is not running or not reachable."
+          runbook_url: catalog/runbooks/availability.md
+          dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
+
+      - alert: ServiceRestarted
+        expr: changes(process_start_time_seconds{job="services"}[10m]) > 0
+        labels: { severity: info, category: restarts }
+        annotations:
+          summary: "{{ $labels.service }} restarted"
+          description: "{{ $labels.service }} process started {{ $value }} time(s) in the last 10m (crash, OOM kill, or deploy)."
+          runbook_url: catalog/runbooks/restarts.md
+          dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
+
+      - alert: RedisDown
+        expr: redis_up == 0 or up{job="redis-exporter"} == 0
+        for: 1m
+        labels: { severity: critical, service: redis, category: cache }
+        annotations:
+          summary: "Redis is down"
+          description: "redis_exporter cannot reach Redis (or the exporter itself is down) for 1m."
+          runbook_url: catalog/runbooks/cache.md
+          dashboard: "http://localhost:3000/d/cache-queue"
+
+  - name: red
+    rules:
+      - alert: HighErrorRate
+        # 5xx ratio above the SLO, only when there is real (non-probe) traffic.
+        expr: |
+          service:http_error_ratio:rate1m > on(service) slo:http_error_ratio:ratio
+          and on(service) service:http_requests:rate1m > 0.2
+        for: 2m
+        labels: { severity: critical, category: errors }
+        annotations:
+          summary: "{{ $labels.service }} error ratio is {{ $value | humanizePercentage }}"
+          description: "5xx ratio of {{ $labels.service }} has been above its SLO (catalog/slos.yaml) for 2m."
+          runbook_url: catalog/runbooks/errors.md
+          dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
+
+      - alert: HighLatencyP95
+        # Service-wide p95, or the p95 of a critical route (catalog/services.yaml), above the SLO.
+        expr: |
+          (
+            service:http_latency_p95:1m > on(service) slo:http_latency_p95:seconds
+            or
+            max by (service) (service_route:http_latency_p95:1m{route=~"/api/orders|/orders|/stock/reserve|/pay", method="POST"})
+              > on(service) slo:http_latency_p95:seconds
+          )
+          and on(service) service:http_requests:rate1m > 0.2
+        for: 3m
+        labels: { severity: warning, category: latency }
+        annotations:
+          summary: "{{ $labels.service }} p95 latency is {{ $value | humanizeDuration }}"
+          description: "p95 latency of {{ $labels.service }} (service-wide or a critical route) has been above its SLO for 3m."
+          runbook_url: catalog/runbooks/latency.md
+          dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
+
+  - name: resources
+    rules:
+      - alert: MemoryGrowth
+        # Linear prediction from the last 15m reaches the container limit within 30m, and the
+        # container already uses more than half of it (filters out warm-up growth).
+        expr: |
+          max by (service) (
+            (
+              predict_linear(container_memory_working_set_bytes{service!=""}[15m], 1800)
+                > container_spec_memory_limit_bytes{service!=""}
+            )
+            and (container_memory_working_set_bytes{service!=""} / container_spec_memory_limit_bytes{service!=""} > 0.5)
+            and container_spec_memory_limit_bytes{service!=""} > 0
+          )
+        for: 5m
+        labels: { severity: warning, category: memory }
+        annotations:
+          summary: "{{ $labels.service }} memory will hit its limit within 30m"
+          description: "Working set of {{ $labels.service }} is above 50% of its memory limit and growing fast enough to reach it within 30m."
+          runbook_url: catalog/runbooks/memory.md
+          dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
+
+      - alert: DiskAlmostFull
+        expr: |
+          node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"} < 0.15
+        for: 5m
+        labels: { severity: warning, service: host, category: capacity }
+        annotations:
+          summary: "Host disk has {{ $value | humanizePercentage }} free"
+          description: "Root filesystem of the Docker host is below 15% free for 5m."
+          runbook_url: catalog/runbooks/capacity.md
+          dashboard: "http://localhost:3000/d/overview"
+
+  - name: database
+    rules:
+      - alert: DBPoolSaturated
+        # avg_over_time tolerates waiters flickering to 0 between scrapes; acquire timeouts
+        # are the clearest saturation signal on their own.
+        expr: |
+          max by (service) (avg_over_time(db_pool_waiting[1m])) > 0.5
+          or max by (service) (avg_over_time(db_pool_in_use[1m]) / db_pool_max) > 0.9
+          or max by (service) (increase(db_pool_acquire_timeouts_total[2m])) > 0
+        for: 2m
+        labels: { severity: warning, category: db-pool }
+        annotations:
+          summary: "{{ $labels.service }} DB pool is saturated"
+          description: "{{ $labels.service }} has acquires waiting, more than 90% of its pool in use, or acquire timeouts, for 2m."
+          runbook_url: catalog/runbooks/db-pool.md
+          dashboard: "http://localhost:3000/d/database"
+
+      - alert: PostgresConnectionsHigh
+        expr: |
+          sum(pg_stat_activity_count{backend_type="client backend"})
+            / max(pg_settings_max_connections) > 0.8
+        for: 2m
+        labels: { severity: warning, service: postgres, category: db-connections }
+        annotations:
+          summary: "Postgres connections at {{ $value | humanizePercentage }} of max_connections"
+          description: "Client connections across all databases are above 80% of max_connections for 2m."
+          runbook_url: catalog/runbooks/db-connections.md
+          dashboard: "http://localhost:3000/d/database"
+
+      - alert: IdleInTransaction
+        # Duration, not count: brief idle-in-transaction between statements is normal; one
+        # session left open for 30s+ (holding locks) is the failure.
+        expr: |
+          label_replace(
+            max by (application_name) (pg_stat_activity_max_tx_duration{state="idle in transaction"}) > 30,
+            "service", "$1", "application_name", "(.+)")
+        for: 1m
+        labels: { severity: warning, category: db-locks }
+        annotations:
+          summary: "{{ $labels.application_name }} has a transaction idle for {{ $value | humanizeDuration }}"
+          description: "A session of {{ $labels.application_name }} has been idle in transaction for more than 30s, for 1m. It may be holding row locks."
+          runbook_url: catalog/runbooks/db-locks.md
+          dashboard: "http://localhost:3000/d/database"
+
+  - name: queue
+    rules:
+      - alert: QueueBacklog
+        # Queue depth comes from redis_exporter, not the notifier, so it stays correct when
+        # the notifier itself is hung. Threshold: catalog/slos.yaml notifier.queue_depth_max.
+        # Trend over 2m (not 5m): a 5m deriv window stays positive for minutes after a burst
+        # that is already draining. `for: 5m` then means "growing in every 2m window for 5m".
+        expr: |
+          redis_key_size{key="notifications"} > 100
+          and deriv(redis_key_size{key="notifications"}[2m]) > 0
+        for: 5m
+        labels: { severity: warning, service: notifier, category: queue }
+        annotations:
+          summary: "notifications queue backlog is {{ $value }} and growing"
+          description: "Redis list notifications has more than 100 jobs and is still growing for 5m."
+          runbook_url: catalog/runbooks/queue.md
+          dashboard: "http://localhost:3000/d/cache-queue"
+
+      - alert: NotifierStalled
+        # Threshold: catalog/slos.yaml notifier.max_seconds_without_job.
+        expr: |
+          redis_key_size{key="notifications"} > 0
+          and on() (time() - max(last_job_processed_timestamp_seconds{service="notifier"})) > 120
+        labels: { severity: critical, service: notifier, category: queue }
+        annotations:
+          summary: "notifier processed no job for 2m while jobs are queued"
+          description: "The notifications list has {{ $value }} jobs but the notifier has not completed a job for more than 120s."
+          runbook_url: catalog/runbooks/queue.md
+          dashboard: "http://localhost:3000/d/cache-queue"
+
+  - name: dependencies
+    rules:
+      - alert: ProviderErrors
+        expr: |
+          (
+            sum(rate(http_client_requests_total{service="payments", target="mock-provider", status!~"2.."}[1m]))
+              / sum(rate(http_client_requests_total{service="payments", target="mock-provider"}[1m]))
+          ) > 0.10
+          and sum(rate(http_client_requests_total{service="payments", target="mock-provider"}[1m])) > 0.2
+        for: 2m
+        labels: { severity: warning, service: payments, category: dependency }
+        annotations:
+          summary: "payments -> mock-provider failing: {{ $value | humanizePercentage }}"
+          description: "More than 10% of payments' calls to the external mock-provider failed (non-2xx, timeout or error) for 2m. mock-provider is outside our control."
+          runbook_url: catalog/runbooks/dependency.md
+          dashboard: "http://localhost:3000/d/service?var-service=payments"

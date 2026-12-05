@@ -4,11 +4,13 @@ Every query in every service uses `async with db.connection()` (or `db.transacti
 so connection acquire/release lives in exactly one place.
 """
 
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import asyncpg
 
+from common import metrics
 from common.config import BaseServiceSettings
 
 _pool: asyncpg.Pool | None = None
@@ -24,7 +26,23 @@ async def init_pool(settings: BaseServiceSettings) -> None:
         dsn=settings.database_url,
         min_size=settings.db_pool_min,
         max_size=settings.db_pool_max,
+        # Lets pg_stat_activity (and postgres_exporter) group connections per service.
+        server_settings={"application_name": settings.service_name},
     )
+    svc = metrics.SERVICE
+    metrics.DB_POOL_MAX.labels(svc).set(settings.db_pool_max)
+    metrics.DB_POOL_IN_USE.labels(svc).set_function(_in_use)
+    metrics.DB_POOL_IDLE.labels(svc).set_function(_idle)
+    metrics.DB_POOL_WAITING.labels(svc).set(0)
+    metrics.DB_POOL_ACQUIRE_TIMEOUTS.labels(svc)  # export 0 so increase() sees the first timeout
+
+
+def _in_use() -> float:
+    return 0 if _pool is None else _pool.get_size() - _pool.get_idle_size()
+
+
+def _idle() -> float:
+    return 0 if _pool is None else _pool.get_idle_size()
 
 
 async def close_pool() -> None:
@@ -36,10 +54,24 @@ async def close_pool() -> None:
 
 @asynccontextmanager
 async def connection() -> AsyncIterator[asyncpg.Connection]:
-    """Acquire a connection (bounded by DB_ACQUIRE_TIMEOUT) and always release it."""
+    """Acquire a connection (bounded by DB_ACQUIRE_TIMEOUT) and always release it.
+
+    Pool metrics (waiting, acquire time, timeouts) are tracked here, in this one place.
+    """
     if _pool is None:
         raise RuntimeError("DB pool is not initialised")
-    conn = await _pool.acquire(timeout=_acquire_timeout)
+    svc = metrics.SERVICE
+    waiting = metrics.DB_POOL_WAITING.labels(svc)
+    waiting.inc()
+    start = time.perf_counter()
+    try:
+        conn = await _pool.acquire(timeout=_acquire_timeout)
+    except TimeoutError:
+        metrics.DB_POOL_ACQUIRE_TIMEOUTS.labels(svc).inc()
+        raise
+    finally:
+        waiting.dec()
+        metrics.DB_POOL_ACQUIRE.labels(svc).observe(time.perf_counter() - start)
     try:
         yield conn
     finally:

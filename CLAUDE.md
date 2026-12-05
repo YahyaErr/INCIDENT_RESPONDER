@@ -15,7 +15,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 ## Phase plan
 0. Foundation (repo layout, compose with postgres/redis, Makefile, CI)  <- done
 1. Services  <- done
-2. Observability
+2. Observability  <- done
 3. Chaos + deployer
 4. Executor + safety
 5. Agent v1
@@ -31,6 +31,11 @@ Only build the current phase. Don't pull later-phase work forward.
 - services/common/  shared package: config, db (single connection helper), http, logging, app factory
 - infra/postgres/  migrations/*.sql, migrate.sh (one-off compose service), seed.sql
 - infra/k6/  load.js
+- infra/prometheus/  prometheus.yml, rules/{recording,alerts}.yml, tests/ (promtool rule tests)
+- infra/alertmanager/  routing to alert-sink; infra/alert-sink/  temporary webhook receiver (uv workspace member)
+- infra/loki/, infra/alloy/  log storage and shipping; infra/grafana/  provisioning + dashboards/*.json
+- catalog/slos.yaml  SLOs; alert thresholds must match it
+- docs/metrics.md  every metric name, type and label (the agent's tools rely on it)
 - catalog/services.yaml  ports, dependencies, owners, DB pool budget (agent reads this)
 - infra/{prometheus,alertmanager,loki,alloy,grafana}/  observability config
 - chaos/  chaos injector and scenario ground truth
@@ -45,12 +50,14 @@ Only build the current phase. Don't pull later-phase work forward.
 
 ## Make commands
 - `make help`: list targets
-- `make up`: build, start everything, wait until healthy, seed (needs `.env`: `cp .env.example .env`)
+- `make up`: build, start everything (app + observability), wait until healthy, seed (needs `.env`: `cp .env.example .env`)
 - `make down`: stop (keeps volumes); `make reset`: down -v, then up
 - `make build`, `make ps`, `make logs [s=<service>]`, `make seed`
 - `make smoke`: end-to-end check through the gateway (needs curl and python3 on the host)
 - `make load [RATE=20] [DURATION=10m]`: k6 load, thresholds http_req_failed<0.1%, p95<300ms
-- `make lint`: ruff + hadolint
+- `make lint`: ruff, hadolint, promtool (check config/rules, test rules), amtool
+- `make targets`: Prometheus target health; `make alerts`: what alert-sink received
+- `make check-obs`: targets up, build_info, Loki logs per service, one trace across 4 services
 - `make inject id=<scenario>`, `make eval`: placeholders (Phases 3, 6)
 
 ## Architecture notes (Phase 1)
@@ -64,6 +71,22 @@ Only build the current phase. Don't pull later-phase work forward.
   `inventory/cache.py` (memory leak), `common/app.py` `_add_middleware` (metrics, Phase 2),
   `common/logging.py` (JSON logs, Phase 2).
 - Image tags come from `.env` (`<SERVICE>_TAG`); images are `incident-lab/<service>:<tag>`.
+
+## Observability (Phase 2)
+- Host ports (127.0.0.1, configurable in .env): Grafana 3000 (admin / GRAFANA_ADMIN_PASSWORD),
+  Prometheus 9090, Alertmanager 9093, gateway 8080. Everything else is internal.
+- App metrics on internal port 9000. Instrumentation lives only in services/common:
+  middleware.py (RED + access log + trace id), http.py (client metrics, X-Request-ID
+  propagation), db.py (pool metrics, application_name), metrics.py, logging.py (JSON).
+- Metric naming rules: snake_case; `_total` counters; `_seconds`/`_bytes` units; `service` on
+  every app metric; `route` = template only; no ids/trace ids/raw paths in labels. Add new
+  metrics to docs/metrics.md.
+- Loki labels are only `service` and `level`. trace_id/route are structured metadata.
+- Dashboards (uids): overview, service (?var-service=), database, cache-queue.
+- Alerts -> Alertmanager -> alert-sink (Phase 5: the agent). Rule thresholds mirror
+  catalog/slos.yaml via slo:* recording rules. Runbook links: catalog/runbooks/<category>.md
+  with categories availability, restarts, errors, latency, memory, capacity, db-pool,
+  db-connections, db-locks, cache, queue, dependency.
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

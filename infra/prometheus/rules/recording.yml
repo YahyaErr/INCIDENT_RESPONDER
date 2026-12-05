@@ -1,0 +1,59 @@
+# Recording rules. Probe routes (/health, /ready) are excluded everywhere: Docker and the
+# gateway call them every 5s, which would dilute error ratios and latencies.
+#
+# SLO constants below MUST match catalog/slos.yaml. Alert thresholds read them from here.
+groups:
+  - name: slo-constants
+    rules:
+      - record: slo:http_latency_p95:seconds
+        expr: vector(0.3)
+        labels: { service: gateway }
+      - record: slo:http_latency_p95:seconds
+        expr: vector(0.3)
+        labels: { service: orders }
+      - record: slo:http_latency_p95:seconds
+        expr: vector(0.15)
+        labels: { service: inventory }
+      - record: slo:http_latency_p95:seconds
+        expr: vector(0.25)
+        labels: { service: payments }
+      - record: slo:http_error_ratio:ratio
+        expr: vector(0.01)
+        labels: { service: gateway }
+      - record: slo:http_error_ratio:ratio
+        expr: vector(0.01)
+        labels: { service: orders }
+      - record: slo:http_error_ratio:ratio
+        expr: vector(0.01)
+        labels: { service: inventory }
+      - record: slo:http_error_ratio:ratio
+        expr: vector(0.01)
+        labels: { service: payments }
+
+  - name: service-red
+    rules:
+      - record: service:http_requests:rate1m
+        expr: sum by (service) (rate(http_requests_total{route!~"/health|/ready"}[1m]))
+      - record: service:http_errors:rate1m
+        expr: |
+          sum by (service) (rate(http_requests_total{route!~"/health|/ready", status=~"5.."}[1m]))
+          or service:http_requests:rate1m * 0
+      - record: service:http_error_ratio:rate1m
+        expr: service:http_errors:rate1m / service:http_requests:rate1m
+      - record: service:http_latency_p95:1m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (service, le) (rate(http_request_duration_seconds_bucket{route!~"/health|/ready"}[1m])))
+      - record: service:http_latency_p99:1m
+        expr: |
+          histogram_quantile(0.99,
+            sum by (service, le) (rate(http_request_duration_seconds_bucket{route!~"/health|/ready"}[1m])))
+
+  - name: route-red
+    rules:
+      - record: service_route:http_requests:rate1m
+        expr: sum by (service, route, method) (rate(http_requests_total{route!~"/health|/ready"}[1m]))
+      - record: service_route:http_latency_p95:1m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (service, route, method, le) (rate(http_request_duration_seconds_bucket{route!~"/health|/ready"}[1m])))

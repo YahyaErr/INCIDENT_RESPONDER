@@ -8,7 +8,7 @@ import redis.asyncio as aioredis
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from common import db
+from common import db, tracing
 from common.app import create_app
 from common.config import BaseServiceSettings
 from common.http import make_client
@@ -45,8 +45,8 @@ log = get_logger("orders")
 @asynccontextmanager
 async def lifespan(app):
     await db.init_pool(settings)
-    app.state.inventory = make_client(settings, settings.inventory_url)
-    app.state.payments = make_client(settings, settings.payments_url)
+    app.state.inventory = make_client(settings, "inventory", settings.inventory_url)
+    app.state.payments = make_client(settings, "payments", settings.payments_url)
     app.state.redis = aioredis.from_url(settings.redis_url, decode_responses=True)
     yield
     await app.state.inventory.aclose()
@@ -131,7 +131,10 @@ async def create_order(body: OrderIn):
     # 5) notification job
     try:
         await app.state.redis.rpush(
-            "notifications", json.dumps({"order_id": order["id"], "status": status})
+            "notifications",
+            json.dumps(
+                {"order_id": order["id"], "status": status, "trace_id": tracing.trace_id_var.get()}
+            ),
         )
     except Exception:
         log.exception("POST /orders: order=%s notification push failed", order["id"])

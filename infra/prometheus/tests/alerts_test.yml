@@ -1,0 +1,161 @@
+# promtool test rules tests/alerts_test.yml  (run from infra/prometheus)
+rule_files:
+  - ../rules/recording.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # MemoryGrowth: warm-up step (40 -> 60 MiB, then flat) must NOT fire.
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{service="gateway",id="/a"}'
+        values: '41943040 50331648 62914560 62914560x40'
+      - series: 'container_spec_memory_limit_bytes{service="gateway",id="/a"}'
+        values: '268435456x43'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MemoryGrowth
+        exp_alerts: []
+
+  # MemoryGrowth: steady 8 MiB/min climb from 140 MiB fires once above 50% of the limit.
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{service="inventory",id="/b"}'
+        values: '146800640+8388608x20'
+      - series: 'container_spec_memory_limit_bytes{service="inventory",id="/b"}'
+        values: '268435456x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MemoryGrowth
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: MemoryGrowth
+        exp_alerts:
+          - exp_labels: { service: inventory, severity: warning, category: memory }
+            exp_annotations:
+              summary: "inventory memory will hit its limit within 30m"
+              description: "Working set of inventory is above 50% of its memory limit and growing fast enough to reach it within 30m."
+              runbook_url: catalog/runbooks/memory.md
+              dashboard: "http://localhost:3000/d/service?var-service=inventory"
+
+  # DBPoolSaturated: waiters flicker between 0 and 2 (avg 1) -> still fires after 2m.
+  - interval: 15s
+    input_series:
+      - series: 'db_pool_waiting{service="orders"}'
+        values: '1 0 2 1 1 0 2 1 1 0 2 1 1 0 2 1 1 0 2 1 1 0 2 1'
+      - series: 'db_pool_in_use{service="orders"}'
+        values: '5x23'
+      - series: 'db_pool_max{service="orders"}'
+        values: '10x23'
+      - series: 'db_pool_acquire_timeouts_total{service="orders"}'
+        values: '0x23'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DBPoolSaturated
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: DBPoolSaturated
+        exp_alerts:
+          - exp_labels: { service: orders, severity: warning, category: db-pool }
+            exp_annotations:
+              summary: "orders DB pool is saturated"
+              description: "orders has acquires waiting, more than 90% of its pool in use, or acquire timeouts, for 2m."
+              runbook_url: catalog/runbooks/db-pool.md
+              dashboard: "http://localhost:3000/d/database"
+
+  # DBPoolSaturated: acquire timeouts alone (no waiters sampled, low in_use) fire.
+  - interval: 15s
+    input_series:
+      - series: 'db_pool_waiting{service="payments"}'
+        values: '0x23'
+      - series: 'db_pool_in_use{service="payments"}'
+        values: '2x23'
+      - series: 'db_pool_max{service="payments"}'
+        values: '10x23'
+      - series: 'db_pool_acquire_timeouts_total{service="payments"}'
+        values: '0 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DBPoolSaturated
+        exp_alerts:
+          - exp_labels: { service: payments, severity: warning, category: db-pool }
+            exp_annotations:
+              summary: "payments DB pool is saturated"
+              description: "payments has acquires waiting, more than 90% of its pool in use, or acquire timeouts, for 2m."
+              runbook_url: catalog/runbooks/db-pool.md
+              dashboard: "http://localhost:3000/d/database"
+
+  # NotifierStalled: empty queue + old last-job timestamp -> no alert.
+  - interval: 15s
+    input_series:
+      - series: 'redis_key_size{key="notifications"}'
+        values: '0x20'
+      - series: 'last_job_processed_timestamp_seconds{service="notifier"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NotifierStalled
+        exp_alerts: []
+
+  # NotifierStalled: jobs queued but processed continuously -> no alert.
+  - interval: 15s
+    input_series:
+      - series: 'redis_key_size{key="notifications"}'
+        values: '5x20'
+      - series: 'last_job_processed_timestamp_seconds{service="notifier"}'
+        values: '0+15x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NotifierStalled
+        exp_alerts: []
+
+  # NotifierStalled: jobs queued, last job at t=0 -> fires once more than 120s have passed.
+  - interval: 15s
+    input_series:
+      - series: 'redis_key_size{key="notifications"}'
+        values: '5x20'
+      - series: 'last_job_processed_timestamp_seconds{service="notifier"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NotifierStalled
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: NotifierStalled
+        exp_alerts:
+          - exp_labels: { key: notifications, service: notifier, severity: critical, category: queue }
+            exp_annotations:
+              summary: "notifier processed no job for 2m while jobs are queued"
+              description: "The notifications list has 5 jobs but the notifier has not completed a job for more than 120s."
+              runbook_url: catalog/runbooks/queue.md
+              dashboard: "http://localhost:3000/d/cache-queue"
+
+  # QueueBacklog: burst to 800 then draining (k6 setup pattern) -> no alert.
+  - interval: 15s
+    input_series:
+      - series: 'redis_key_size{db="db0",key="notifications"}'
+        values: '0 800 750 700 650 600 550 500 450 400 350 300 250 200 150 120 110 105 101 100 90 50 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: QueueBacklog
+        exp_alerts: []
+
+  # QueueBacklog: consumer dead, queue grows 6 jobs/s -> fires after 5m above 100.
+  - interval: 15s
+    input_series:
+      - series: 'redis_key_size{db="db0",key="notifications"}'
+        values: '0+90x50'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: QueueBacklog
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: QueueBacklog
+        exp_alerts:
+          - exp_labels: { db: db0, key: notifications, service: notifier, severity: warning, category: queue }
+            exp_annotations:
+              summary: "notifications queue backlog is 2880 and growing"
+              description: "Redis list notifications has more than 100 jobs and is still growing for 5m."
+              runbook_url: catalog/runbooks/queue.md
+              dashboard: "http://localhost:3000/d/cache-queue"

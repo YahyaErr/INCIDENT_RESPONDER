@@ -42,7 +42,7 @@ log = get_logger("payments")
 @asynccontextmanager
 async def lifespan(app):
     await db.init_pool(settings)
-    app.state.provider = make_client(settings, settings.provider_url)
+    app.state.provider = make_client(settings, "mock-provider", settings.provider_url)
     yield
     await app.state.provider.aclose()
     await db.close_pool()

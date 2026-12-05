@@ -1,0 +1,12 @@
+route:
+  receiver: alert-sink
+  group_by: [alertname, service]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+
+receivers:
+  - name: alert-sink
+    webhook_configs:
+      - url: http://alert-sink:8000/alerts
+        send_resolved: true

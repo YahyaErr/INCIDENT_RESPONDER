@@ -16,5 +16,5 @@ ENV SERVICE_NAME=notifier \
 RUN useradd --system --uid 10001 --no-create-home app
 COPY --from=builder /app/.venv /app/.venv
 USER 10001:10001
-EXPOSE 8000
-CMD ["uvicorn", "notifier.main:app", "--host", "0.0.0.0", "--port", "8000"]
+EXPOSE 8000 9000
+CMD ["uvicorn", "notifier.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

@@ -8,6 +8,7 @@ dependencies = [
     "pydantic-settings==2.16.4",
     "asyncpg==0.32.0",
     "httpx==0.29.0",
+    "prometheus-client==0.26.0",
 ]
 
 [build-system]

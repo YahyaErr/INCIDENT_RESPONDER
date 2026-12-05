@@ -1,13 +1,17 @@
-"""App factory: /health, /ready, one middleware hook, and a logging exception handler."""
+"""App factory: /health, /ready, one middleware hook, metrics server, logging exception handler."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from common import metrics
 from common.config import BaseServiceSettings
 from common.logging import get_logger
+from common.middleware import ObservabilityMiddleware
 
 ReadyCheck = Callable[[], Awaitable[Any]]
 
@@ -15,7 +19,8 @@ log = get_logger("common.app")
 
 
 def _add_middleware(app: FastAPI) -> None:
-    """The single place where middleware is registered. Phase 2 adds metrics here."""
+    """The single place where middleware is registered."""
+    app.add_middleware(ObservabilityMiddleware)
 
 
 def create_app(
@@ -23,8 +28,23 @@ def create_app(
     lifespan: Any = None,
     ready_checks: dict[str, ReadyCheck] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title=settings.service_name, version=settings.service_version, lifespan=lifespan)
     checks = ready_checks or {}
+
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI):
+        # Metrics on a separate internal port; event-loop lag sampled in the background.
+        metrics.start_metrics_server()
+        lag_task = asyncio.create_task(metrics.measure_event_loop_lag())
+        try:
+            if lifespan is None:
+                yield
+            else:
+                async with lifespan(app):
+                    yield
+        finally:
+            lag_task.cancel()
+
+    app = FastAPI(title=settings.service_name, version=settings.service_version, lifespan=_lifespan)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

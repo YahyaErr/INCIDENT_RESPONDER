@@ -1,3 +1,3 @@
 # loki
 
-Loki log storage config. (Phase 2)
+Single-binary Loki, filesystem storage, 7d retention. Not published to the host; query it through Grafana.
