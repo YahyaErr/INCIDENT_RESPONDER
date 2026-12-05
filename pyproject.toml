@@ -1,0 +1,10 @@
+# Shared tooling config for all Python packages (services, executor, chaos, agent, eval).
+# Each package will get its own pyproject.toml for dependencies; ruff picks up this
+# file by walking up the directory tree.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
