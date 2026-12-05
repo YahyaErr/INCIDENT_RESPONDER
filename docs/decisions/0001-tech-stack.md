@@ -19,9 +19,10 @@ Pinned at Phase 0: `postgres:18.7-alpine3.23` (18 chosen over the brand-new 19.0
 
 ## Notes
 
-- The `backend` network is a plain bridge network, not `internal: true`. Docker cannot publish ports
-  from containers attached only to an internal network, and we want host access to Postgres and Redis.
-  Ports are bound to 127.0.0.1 only. Revisit if isolation from the internet becomes important.
+- Phase 0 used a plain bridge `backend` network so postgres/redis could publish host ports. Docker
+  cannot publish ports from containers on an internal-only network. Phase 1 makes `backend`
+  `internal: true`, drops those host ports, and gives the gateway a second `edge` network to publish
+  8080. Use `docker compose exec` for DB/Redis access.
 - Ruff config is shared via the root `pyproject.toml`; each package adds its own for dependencies.
 
 ## Consequences

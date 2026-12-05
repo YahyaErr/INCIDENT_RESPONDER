@@ -4,9 +4,12 @@ COMPOSE_FLAGS := --env-file .env -f docker-compose.yml
 COMPOSE       := docker compose $(COMPOSE_FLAGS)
 RUFF_VERSION  := 0.17.6
 HADOLINT_IMG  := hadolint/hadolint:v2.15.1
+RATE          ?= 20
+DURATION      ?= 10m
+export COMPOSE
 
 .DEFAULT_GOAL := help
-.PHONY: help up down reset ps logs lint load inject eval
+.PHONY: help build up down reset ps logs seed smoke lint load inject eval
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -14,16 +17,20 @@ help: ## Show this help
 .env:
 	@echo "ERROR: .env not found. Run: cp .env.example .env" >&2; exit 1
 
-up: .env ## Start postgres and redis in the background
-	$(COMPOSE) up -d
+build: .env ## Build all service images
+	$(COMPOSE) build
+
+up: .env ## Build, start everything, wait until healthy, seed the DB
+	$(COMPOSE) up -d --build
+	./scripts/wait-healthy.sh
+	./scripts/seed-db.sh
 
 down: .env ## Stop containers (volumes are kept)
 	$(COMPOSE) down
 
-reset: .env ## Wipe volumes, restart, wait until healthy
+reset: .env ## Wipe volumes, rebuild, restart, wait until healthy, seed
 	$(COMPOSE) down -v
-	$(COMPOSE) up -d
-	COMPOSE="$(COMPOSE)" ./scripts/wait-healthy.sh
+	$(MAKE) up
 
 ps: .env ## Show container status
 	$(COMPOSE) ps
@@ -39,8 +46,14 @@ lint: ## Run ruff (check + format check) and hadolint on Dockerfiles
 	elif command -v hadolint >/dev/null; then hadolint $$files; \
 	else for f in $$files; do docker run --rm -i $(HADOLINT_IMG) < $$f || exit 1; done; fi
 
-load: ## Generate load against the stack (placeholder)
-	@echo "Not implemented yet - Phase 1"
+seed: .env ## Load seed data (200 products with stock); idempotent
+	./scripts/seed-db.sh
+
+smoke: .env ## End-to-end smoke test through the gateway
+	./scripts/smoke.sh
+
+load: .env ## Run k6 load: make load RATE=20 DURATION=10m
+	$(COMPOSE) --profile load run --rm -e RATE=$(RATE) -e DURATION=$(DURATION) k6
 
 inject: ## Inject a chaos scenario: make inject id=<scenario> (placeholder)
 	@echo "Not implemented yet - Phase 3"

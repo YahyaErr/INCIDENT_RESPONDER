@@ -1,0 +1,49 @@
+# Service catalog. The agent reads this file. Keep it in sync with docker-compose.yml.
+# All services listen on 8000 inside the network; only the gateway is published (host 8080).
+#
+# Postgres pool budget (max_connections = 100, 1 replica each):
+#   orders 10 + inventory 10 + payments 10 + notifier 3 = 33 connections at most from apps.
+#   The remaining 67 are headroom for migrate/seed (1 each, short-lived), admin sessions
+#   and Phase 2 exporters.
+postgres:
+  max_connections: 100
+  app_pool_max_total: 33
+
+services:
+  gateway:
+    port: 8000
+    host_port: 8080
+    owner: team-gateway
+    depends_on: [orders, inventory, payments]
+    db_pool: null
+    notes: Only service exposed to the host. Routes /api/orders, /api/stock, /api/payments.
+  orders:
+    port: 8000
+    owner: team-orders
+    depends_on: [inventory, payments, postgres, redis]
+    db_pool: { min: 2, max: 10, acquire_timeout_s: 5 }
+    notes: Orchestrates reserve -> insert -> pay -> finalise; pushes jobs to Redis list "notifications".
+  inventory:
+    port: 8000
+    owner: team-inventory
+    depends_on: [postgres, redis]
+    db_pool: { min: 2, max: 10, acquire_timeout_s: 5 }
+    notes: Stock levels; Redis cache with TTL 30s; reserve uses SELECT ... FOR UPDATE.
+  payments:
+    port: 8000
+    owner: team-payments
+    depends_on: [mock-provider, postgres]
+    db_pool: { min: 2, max: 10, acquire_timeout_s: 5 }
+    notes: Charges and refunds through the mock provider.
+  notifier:
+    port: 8000
+    owner: team-notifier
+    depends_on: [postgres, redis]
+    db_pool: { min: 1, max: 3, acquire_timeout_s: 5 }
+    notes: Background worker consuming Redis list "notifications"; /health and /ready over HTTP.
+  mock-provider:
+    port: 8000
+    owner: team-platform
+    depends_on: []
+    db_pool: null
+    notes: Fake payment provider; latency/error rate tunable via POST /admin/config.

@@ -15,9 +15,10 @@ across ~40 scenarios, and a Next.js UI shows a live timeline.
 ## Quick start
 ```
 cp .env.example .env
-make up      # postgres + redis
-make ps
+make up      # build + start everything, wait healthy, seed
+make smoke   # end-to-end check (needs curl + python3)
+make load RATE=20 DURATION=3m
 make help    # all commands
 ```
 
-Status: Phase 0
+Status: Phase 1

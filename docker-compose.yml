@@ -1,14 +1,44 @@
-# Core sandbox infrastructure. Application services are added in Phase 1.
+# Core sandbox: postgres, redis, one-off migrate, 5 services, mock provider, k6 (load profile).
+# Postgres/redis/services live on the internal "backend" network; only the gateway is
+# published to the host (via the "edge" network).
+
+x-app-defaults: &app-defaults
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        memory: 256m
+  networks:
+    - backend
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3)"
+    interval: 5s
+    timeout: 4s
+    retries: 10
+    start_period: 10s
+
+x-db-env: &db-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+  DB_ACQUIRE_TIMEOUT: "5"
+
+x-wait-db: &wait-db
+  postgres:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
 
 services:
   postgres:
     image: postgres:18.7-alpine3.23
+    command: ["postgres", "-c", "max_connections=100"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
       POSTGRES_DB: ${POSTGRES_DB:?set in .env}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     networks:
@@ -23,8 +53,6 @@ services:
 
   redis:
     image: redis:8.8.5-alpine3.23
-    ports:
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -36,10 +64,167 @@ services:
       retries: 10
     restart: unless-stopped
 
+  migrate:
+    image: postgres:18.7-alpine3.23
+    entrypoint: ["sh", "/migrations/migrate.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+    volumes:
+      - ./infra/postgres:/migrations:ro
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  mock-provider:
+    <<: *app-defaults
+    image: incident-lab/mock-provider:${MOCK_PROVIDER_TAG:?set in .env}
+    build:
+      context: .
+      dockerfile: services/mock-provider/Dockerfile
+      args:
+        SERVICE_VERSION: ${MOCK_PROVIDER_TAG}
+    environment:
+      PROVIDER_LATENCY_MS: ${PROVIDER_LATENCY_MS:-50}
+      PROVIDER_ERROR_RATE: ${PROVIDER_ERROR_RATE:-0}
+
+  inventory:
+    <<: *app-defaults
+    image: incident-lab/inventory:${INVENTORY_TAG:?set in .env}
+    build:
+      context: .
+      dockerfile: services/inventory/Dockerfile
+      args:
+        SERVICE_VERSION: ${INVENTORY_TAG}
+    environment:
+      <<: *db-env
+      REDIS_URL: redis://redis:6379/0
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-30}
+      DB_POOL_MIN: "2"
+      DB_POOL_MAX: "10"
+    depends_on:
+      <<: *wait-db
+      redis:
+        condition: service_healthy
+
+  payments:
+    <<: *app-defaults
+    image: incident-lab/payments:${PAYMENTS_TAG:?set in .env}
+    build:
+      context: .
+      dockerfile: services/payments/Dockerfile
+      args:
+        SERVICE_VERSION: ${PAYMENTS_TAG}
+    environment:
+      <<: *db-env
+      PROVIDER_URL: http://mock-provider:8000
+      HTTP_READ_TIMEOUT: "2"
+      DB_POOL_MIN: "2"
+      DB_POOL_MAX: "10"
+    depends_on:
+      <<: *wait-db
+      mock-provider:
+        condition: service_healthy
+
+  orders:
+    <<: *app-defaults
+    image: incident-lab/orders:${ORDERS_TAG:?set in .env}
+    build:
+      context: .
+      dockerfile: services/orders/Dockerfile
+      args:
+        SERVICE_VERSION: ${ORDERS_TAG}
+    environment:
+      <<: *db-env
+      REDIS_URL: redis://redis:6379/0
+      INVENTORY_URL: http://inventory:8000
+      PAYMENTS_URL: http://payments:8000
+      HTTP_READ_TIMEOUT: "3"
+      DB_POOL_MIN: "2"
+      DB_POOL_MAX: "10"
+    depends_on:
+      <<: *wait-db
+      redis:
+        condition: service_healthy
+      inventory:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+
+  notifier:
+    <<: *app-defaults
+    image: incident-lab/notifier:${NOTIFIER_TAG:?set in .env}
+    build:
+      context: .
+      dockerfile: services/notifier/Dockerfile
+      args:
+        SERVICE_VERSION: ${NOTIFIER_TAG}
+    environment:
+      <<: *db-env
+      REDIS_URL: redis://redis:6379/0
+      DB_POOL_MIN: "1"
+      DB_POOL_MAX: "3"
+    depends_on:
+      <<: *wait-db
+      redis:
+        condition: service_healthy
+
+  gateway:
+    <<: *app-defaults
+    image: incident-lab/gateway:${GATEWAY_TAG:?set in .env}
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile
+      args:
+        SERVICE_VERSION: ${GATEWAY_TAG}
+    environment:
+      ORDERS_URL: http://orders:8000
+      INVENTORY_URL: http://inventory:8000
+      PAYMENTS_URL: http://payments:8000
+      HTTP_READ_TIMEOUT: "5"
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8000"
+    networks:
+      - backend
+      - edge
+    depends_on:
+      orders:
+        condition: service_healthy
+      inventory:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [load]
+    command: ["run", "/scripts/load.js"]
+    environment:
+      BASE_URL: http://gateway:8000
+      RATE: ${RATE:-20}
+      DURATION: ${DURATION:-10m}
+    volumes:
+      - ./infra/k6:/scripts:ro
+    networks:
+      - backend
+    depends_on:
+      gateway:
+        condition: service_healthy
+
 volumes:
   postgres_data:
   redis_data:
 
 networks:
+  # No outbound internet, no host access. Everything but the gateway lives only here.
   backend:
+    driver: bridge
+    internal: true
+  # Exists only so the gateway can publish its port to localhost.
+  edge:
     driver: bridge

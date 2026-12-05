@@ -14,7 +14,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 
 ## Phase plan
 0. Foundation (repo layout, compose with postgres/redis, Makefile, CI)  <- done
-1. Services
+1. Services  <- done
 2. Observability
 3. Chaos + deployer
 4. Executor + safety
@@ -27,7 +27,11 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 Only build the current phase. Don't pull later-phase work forward.
 
 ## Folder map
-- services/{gateway,orders,inventory,payments,notifier,mock-provider}/  the microservices
+- services/{gateway,orders,inventory,payments,notifier,mock-provider}/  the microservices (uv workspace members)
+- services/common/  shared package: config, db (single connection helper), http, logging, app factory
+- infra/postgres/  migrations/*.sql, migrate.sh (one-off compose service), seed.sql
+- infra/k6/  load.js
+- catalog/services.yaml  ports, dependencies, owners, DB pool budget (agent reads this)
 - infra/{prometheus,alertmanager,loki,alloy,grafana}/  observability config
 - chaos/  chaos injector and scenario ground truth
 - executor/  allowlisted action executor
@@ -41,11 +45,30 @@ Only build the current phase. Don't pull later-phase work forward.
 
 ## Make commands
 - `make help`: list targets
-- `make up` / `make down`: start / stop the stack (needs `.env`: `cp .env.example .env`)
-- `make reset`: down -v, up, wait until healthy
-- `make ps`, `make logs [s=<service>]`
+- `make up`: build, start everything, wait until healthy, seed (needs `.env`: `cp .env.example .env`)
+- `make down`: stop (keeps volumes); `make reset`: down -v, then up
+- `make build`, `make ps`, `make logs [s=<service>]`, `make seed`
+- `make smoke`: end-to-end check through the gateway (needs curl and python3 on the host)
+- `make load [RATE=20] [DURATION=10m]`: k6 load, thresholds http_req_failed<0.1%, p95<300ms
 - `make lint`: ruff + hadolint
-- `make load`, `make inject id=<scenario>`, `make eval`: placeholders (Phases 1, 3, 6)
+- `make inject id=<scenario>`, `make eval`: placeholders (Phases 3, 6)
+
+## Architecture notes (Phase 1)
+- Only the gateway is published (127.0.0.1:8080). Everything else is on the internal `backend`
+  network; the gateway also joins `edge` to publish its port. Postgres/redis have no host ports.
+- Gateway routes: /api/orders[/id] -> orders, /api/stock/* -> inventory,
+  /api/payments/{id} -> payments, POST /api/payments/refund -> payments /refund.
+- Order flow: reserve (inventory, returns unit_price) -> insert pending -> pay -> paid/payment_failed
+  (release stock on failure) -> RPUSH "notifications". No DB connection is held across HTTP calls.
+- Fault-flag hook points for Phase 3: `common/db.py` `connection()` (connection leak),
+  `inventory/cache.py` (memory leak), `common/app.py` `_add_middleware` (metrics, Phase 2),
+  `common/logging.py` (JSON logs, Phase 2).
+- Image tags come from `.env` (`<SERVICE>_TAG`); images are `incident-lab/<service>:<tag>`.
+
+## DB pool budget (Postgres max_connections=100, 1 replica each)
+orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no
+DB. The other 67 are headroom (migrate/seed, admin, Phase 2 exporters). Source of truth:
+catalog/services.yaml and the DB_POOL_* values in docker-compose.yml; change all together.
 
 ## Rules
 - The agent must never get shell access; all changes go through the executor allowlist.

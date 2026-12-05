@@ -1,0 +1,18 @@
+[project]
+name = "common"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.165.2",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+    "asyncpg==0.32.0",
+    "httpx==0.29.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""

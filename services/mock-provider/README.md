@@ -1,3 +1,3 @@
 # mock-provider
 
-Fake external payment provider with controllable latency and failures. (Phase 1)
+Fake payment provider: `POST /charge`, `POST /refund`. Latency/error rate from `PROVIDER_LATENCY_MS` / `PROVIDER_ERROR_RATE`, changeable at runtime via `POST /admin/config`.
