@@ -38,7 +38,7 @@ tests:
             exp_annotations:
               summary: "inventory memory will hit its limit within 30m"
               description: "Resident memory (RSS) of inventory is above 40% of its memory limit and growing fast enough to reach it within 30m."
-              runbook_url: catalog/runbooks/memory.md
+              runbook_url: catalog/runbooks/memory-leak.md
               dashboard: "http://localhost:3000/d/service?var-service=inventory"
 
   # DBPoolSaturated: waiters flicker between 0 and 2 (avg 1) -> still fires after 2m.
@@ -63,7 +63,7 @@ tests:
             exp_annotations:
               summary: "orders DB pool is saturated"
               description: "orders has acquires waiting, more than 90% of its pool in use, or acquire timeouts, for 2m."
-              runbook_url: catalog/runbooks/db-pool.md
+              runbook_url: catalog/runbooks/db-connection-exhaustion.md
               dashboard: "http://localhost:3000/d/database"
 
   # DBPoolSaturated: acquire timeouts alone (no waiters sampled, low in_use) fire.
@@ -85,7 +85,7 @@ tests:
             exp_annotations:
               summary: "payments DB pool is saturated"
               description: "payments has acquires waiting, more than 90% of its pool in use, or acquire timeouts, for 2m."
-              runbook_url: catalog/runbooks/db-pool.md
+              runbook_url: catalog/runbooks/db-connection-exhaustion.md
               dashboard: "http://localhost:3000/d/database"
 
   # NotifierStalled: empty queue + old last-job timestamp -> no alert.
@@ -130,7 +130,7 @@ tests:
             exp_annotations:
               summary: "notifier processed no job for 2m while jobs are queued"
               description: "The notifications list has 5 jobs but the notifier has not completed a job for more than 120s."
-              runbook_url: catalog/runbooks/queue.md
+              runbook_url: catalog/runbooks/queue-stalled.md
               dashboard: "http://localhost:3000/d/cache-queue"
 
   # QueueBacklog: burst to 800 then draining (k6 setup pattern) -> no alert.
@@ -159,5 +159,5 @@ tests:
             exp_annotations:
               summary: "notifications queue backlog is 2880 and growing"
               description: "Redis list notifications has more than 100 jobs and is still growing for 5m."
-              runbook_url: catalog/runbooks/queue.md
+              runbook_url: catalog/runbooks/queue-stalled.md
               dashboard: "http://localhost:3000/d/cache-queue"

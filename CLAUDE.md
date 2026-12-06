@@ -16,7 +16,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 0. Foundation (repo layout, compose with postgres/redis, Makefile, CI)  <- done
 1. Services  <- done
 2. Observability  <- done
-3. Chaos + deployer  <- in progress (A flags, B deployer, C chaos done; D drills)
+3. Chaos + deployer  <- done
 4. Executor + safety
 5. Agent v1
 6. Eval
@@ -45,8 +45,10 @@ Only build the current phase. Don't pull later-phase work forward.
 - agent/  LLM incident responder
 - eval/  eval harness
 - ui/  Next.js UI
-- catalog/runbooks/  runbooks for the agent
-- scripts/  helper scripts (wait-healthy.sh, verify-scenario.py, check-no-leaks.sh)
+- catalog/runbooks/  one runbook per failure category (DRAFT until verified in drills); README maps
+  symptoms to categories; catalog/escalation.yaml  owners, on-call-db, platform, security, vendor
+- docs/drills.md  how to run a drill and what is allowed; eval/human_baseline.csv  drill results
+- scripts/  helper scripts (wait-healthy.sh, verify-scenario.py, check-no-leaks.sh, drill.py)
 - docs/decisions/  decision records
 
 ## Make commands
@@ -65,6 +67,8 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make scenarios`, `make inject id=S03` (inject only), `make soft-reset` (back to baseline)
 - `make verify-scenario id=S03`, `make verify-all`: reset, load, inject, expected alerts in time, reset
 - `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, catalog/ free of give-aways
+- `make drill [id=]`: reset, load, inject a random scenario without saying which;
+  `make drill-done [outcome=] [diagnosis=]`: checks resolved_when, appends eval/human_baseline.csv, reveals
 - `make eval`: placeholder (Phase 6)
 
 ## Architecture notes (Phase 1)
@@ -88,9 +92,11 @@ Only build the current phase. Don't pull later-phase work forward.
 - Loki labels are only `service` and `level`. trace_id/route are structured metadata.
 - Dashboards (uids): overview, service (?var-service=), database, cache-queue.
 - Alerts -> Alertmanager -> alert-sink (Phase 5: the agent). Rule thresholds mirror
-  catalog/slos.yaml via slo:* recording rules. Runbook links: catalog/runbooks/<category>.md
-  with categories availability, restarts, errors, latency, memory, capacity, db-pool,
-  db-connections, db-locks, cache, queue, dependency.
+  catalog/slos.yaml via slo:* recording rules. Alert label `category` is the symptom class
+  (availability, restarts, errors, latency, memory, capacity, db-pool, db-connections, db-locks,
+  cache, queue, dependency); `runbook_url` points to the most likely failure-category runbook:
+  memory-leak, bad-deploy, bad-config, db-connection-exhaustion, lock-contention, capacity-config,
+  dependency-down, queue-stalled, external-dependency, feature-regression, risky-rollback.
 
 ## No-leak rule (Phase 3, the most important rule)
 Everything the agent will see (Prometheus, Loki, deploy history, catalog/) must look like a real
@@ -154,6 +160,13 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 - Soft reset is idempotent: compares with the baseline (tags/provider from .env, env captured from
   compose-created containers, 1 replica, flags off) and waits for health + no non-info alerts.
 - Alloy drops k6 logs.
+
+## Drills (Phase 3 Part D; docs/drills.md)
+- The drill/verify warm-up waits for k6's setup (refund traffic seen after the start), then for its
+  notification backlog to drain and no alert to be pending, before injecting.
+- drill-done asks outcome + diagnosis before revealing; time to resolve = start of the trailing
+  window where resolved_when holds, minus the first non-info alert.
+- Runbooks are general (categories only): no scenario ids, flags or broken versions.
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

@@ -21,6 +21,12 @@ Deployer API http://localhost:8091: `make images` builds every release, `make de
 tag=1.0.1` rolls one out, `make deploys` shows what changed (deploys, config, scaling, feature
 flags). `make up` restores the baseline tags from `.env`.
 
+## Chaos and drills
+The chaos injector (127.0.0.1:8090, separate compose project) breaks things on demand:
+`make scenarios`, `make verify-scenario id=S03`, `make verify-all`, `make soft-reset`.
+Practice incidents: `make drill`, then `make drill-done` (docs/drills.md). `make check-no-leaks`
+checks that nothing the responder sees gives the answer away.
+
 ## Quick start
 ```
 cp .env.example .env
@@ -31,4 +37,4 @@ make check-obs  # metrics, logs and tracing end to end
 make help    # all commands
 ```
 
-Status: Phase 3 (in progress: Parts A flags and B deployer done)
+Status: Phase 3

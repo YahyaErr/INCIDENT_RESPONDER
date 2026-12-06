@@ -147,8 +147,20 @@ def wait_for_traffic(started: float, settle: int) -> None:
     else:
         raise SystemExit("k6 setup did not finish within 5 minutes")
     time.sleep(settle)
-    if not load_running():
-        raise SystemExit("k6 load container stopped during warm-up")
+    # k6's setup creates thousands of orders at once; wait until their notifications have drained
+    # and nothing is pending, so no alert caused by the warm-up lands after the inject (the setup
+    # of a 60m run leaves ~4000 jobs, ~5 min to drain).
+    print("    waiting for the warm-up backlog to drain ...", flush=True)
+    deadline = time.time() + 900
+    while time.time() < deadline:
+        if not load_running():
+            raise SystemExit("k6 load container stopped during warm-up")
+        _, body = http("GET", f"{PROM}/api/v1/alerts")
+        noisy = [a for a in body["data"]["alerts"] if a["labels"].get("severity") != "info"]
+        if not noisy and prom('max(redis_key_size{key="notifications"}) < 100'):
+            return
+        time.sleep(5)
+    raise SystemExit("alerts still pending or queue not drained 15 minutes after warm-up")
 
 
 def stop_load() -> None:

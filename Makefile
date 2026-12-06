@@ -23,7 +23,7 @@ export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
 .PHONY: help build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys \
-        scenarios inject soft-reset verify-scenario verify-all check-no-leaks eval
+        scenarios inject soft-reset verify-scenario verify-all check-no-leaks drill drill-done eval
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -123,6 +123,12 @@ verify-all: .env ## verify-scenario for every scenario, then a summary table
 
 check-no-leaks: .env ## Fail if Loki, Prometheus, deploy history or catalog/ reveal injected failures
 	./scripts/check-no-leaks.sh
+
+drill: .env ## Start a drill: reset, load, inject a random scenario (not shown) [id=S06] (docs/drills.md)
+	@python3 scripts/drill.py start $(id)
+
+drill-done: .env ## Finish a drill: check recovery, record eval/human_baseline.csv, reveal the answer
+	@outcome="$(outcome)" diagnosis="$(diagnosis)" python3 scripts/drill.py done
 
 eval: ## Run the eval harness (placeholder)
 	@echo "Not implemented yet - Phase 6"

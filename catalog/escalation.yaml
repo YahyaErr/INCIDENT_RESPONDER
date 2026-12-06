@@ -1,0 +1,62 @@
+# Escalation contacts. The agent reads this file. Owners match catalog/services.yaml.
+# Escalate with: what you see (alerts, metrics, log lines), when it started, what changed
+# (make deploys), what you already tried, and the current impact.
+
+teams:
+  team-gateway:
+    services: [gateway]
+    escalate_when:
+      - routing or proxy errors in the gateway itself (not 502s caused by a backend)
+  team-orders:
+    services: [orders]
+    escalate_when:
+      - orders misbehaves and a rollback is not possible or not safe (schema migrations)
+      - a defect in orders persists after restart and there is no change to roll back
+      - orders holds far more DB sessions than its pool allows
+  team-inventory:
+    services: [inventory]
+    escalate_when:
+      - inventory memory or latency keeps degrading with no change to roll back
+      - a restart only buys time
+  team-payments:
+    services: [payments]
+    escalate_when:
+      - payments code errors that a rollback or flag change does not clear
+      - after turning a payments feature flag off, so the team fixes it before re-enabling
+  team-notifier:
+    services: [notifier]
+    escalate_when:
+      - the notifier crashes on a job (needs a code fix and a way to set the job aside)
+      - the backlog does not drain after a restart
+  team-platform:
+    services: [mock-provider]
+    escalate_when:
+      - see platform below; mock-provider stands in for an external vendor
+
+on-call-db:
+  covers: [postgres]
+  escalate_when:
+    - a schema migration must be reverted or a rollback depends on the schema
+    - max_connections, reserved slots or the pool budget must change
+    - locks or long transactions come from a client outside our services and recur
+    - monitoring cannot connect to Postgres
+
+platform:
+  covers: [redis, docker host, disk, deployer, observability stack]
+  escalate_when:
+    - Redis or a container keeps crashing after being started
+    - host disk keeps filling, or capacity must be added
+    - deploys, metrics or logs stop working
+
+security:
+  escalate_when:
+    - signs of unauthorised access, leaked credentials or secrets in logs
+    - unexpected changes in the change history with an unknown actor
+  note: escalate immediately; do not attempt mitigation beyond containing the change.
+
+vendors:
+  payment-provider:
+    service: mock-provider
+    owner_contact: team-platform   # opens the vendor ticket
+    escalate_when:
+      - provider latency or error rate is high and no change on our side lines up with it

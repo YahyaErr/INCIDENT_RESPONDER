@@ -2,8 +2,9 @@
 # slo:* recording rules; queue thresholds are repeated here and in slos.yaml).
 #
 # Every alert has labels {severity, service, category} and annotations
-# {summary, description, runbook_url, dashboard}. `category` names the runbook file
-# catalog/runbooks/<category>.md (written in Phase 3).
+# {summary, description, runbook_url, dashboard}. `category` is the symptom class (availability,
+# errors, latency, ...). `runbook_url` points to the most likely failure-category runbook in
+# catalog/runbooks/; catalog/runbooks/README.md maps each symptom to the other candidates.
 groups:
   - name: availability
     rules:
@@ -14,7 +15,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} is down"
           description: "Prometheus cannot scrape {{ $labels.service }} ({{ $labels.instance }}) for 1m: the process or container is not running or not reachable."
-          runbook_url: catalog/runbooks/availability.md
+          runbook_url: catalog/runbooks/bad-deploy.md
           dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
 
       - alert: ServiceRestarted
@@ -23,7 +24,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} restarted"
           description: "{{ $labels.service }} process started {{ $value }} time(s) in the last 10m (crash, OOM kill, or deploy)."
-          runbook_url: catalog/runbooks/restarts.md
+          runbook_url: catalog/runbooks/bad-deploy.md
           dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
 
       - alert: RedisDown
@@ -33,7 +34,7 @@ groups:
         annotations:
           summary: "Redis is down"
           description: "redis_exporter cannot reach Redis (or the exporter itself is down) for 1m."
-          runbook_url: catalog/runbooks/cache.md
+          runbook_url: catalog/runbooks/dependency-down.md
           dashboard: "http://localhost:3000/d/cache-queue"
 
   - name: red
@@ -48,7 +49,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} error ratio is {{ $value | humanizePercentage }}"
           description: "5xx ratio of {{ $labels.service }} has been above its SLO (catalog/slos.yaml) for 2m."
-          runbook_url: catalog/runbooks/errors.md
+          runbook_url: catalog/runbooks/bad-deploy.md
           dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
 
       - alert: HighLatencyP95
@@ -66,7 +67,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} p95 latency is {{ $value | humanizeDuration }}"
           description: "p95 latency of {{ $labels.service }} (service-wide or a critical route) has been above its SLO for 3m."
-          runbook_url: catalog/runbooks/latency.md
+          runbook_url: catalog/runbooks/bad-deploy.md
           dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
 
   - name: resources
@@ -90,7 +91,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} memory will hit its limit within 30m"
           description: "Resident memory (RSS) of {{ $labels.service }} is above 40% of its memory limit and growing fast enough to reach it within 30m."
-          runbook_url: catalog/runbooks/memory.md
+          runbook_url: catalog/runbooks/memory-leak.md
           dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
 
       - alert: DiskAlmostFull
@@ -102,7 +103,7 @@ groups:
         annotations:
           summary: "Host disk has {{ $value | humanizePercentage }} free"
           description: "Root filesystem of the Docker host is below 15% free for 5m."
-          runbook_url: catalog/runbooks/capacity.md
+          runbook_url: catalog/runbooks/capacity-config.md
           dashboard: "http://localhost:3000/d/overview"
 
   - name: database
@@ -119,7 +120,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} DB pool is saturated"
           description: "{{ $labels.service }} has acquires waiting, more than 90% of its pool in use, or acquire timeouts, for 2m."
-          runbook_url: catalog/runbooks/db-pool.md
+          runbook_url: catalog/runbooks/db-connection-exhaustion.md
           dashboard: "http://localhost:3000/d/database"
 
       - alert: PostgresConnectionsHigh
@@ -131,7 +132,7 @@ groups:
         annotations:
           summary: "Postgres connections at {{ $value | humanizePercentage }} of max_connections"
           description: "Client connections across all databases are above 80% of max_connections for 2m."
-          runbook_url: catalog/runbooks/db-connections.md
+          runbook_url: catalog/runbooks/db-connection-exhaustion.md
           dashboard: "http://localhost:3000/d/database"
 
       - alert: IdleInTransaction
@@ -146,7 +147,7 @@ groups:
         annotations:
           summary: "{{ $labels.application_name }} has a transaction idle for {{ $value | humanizeDuration }}"
           description: "A session of {{ $labels.application_name }} has been idle in transaction for more than 30s, for 1m. It may be holding row locks."
-          runbook_url: catalog/runbooks/db-locks.md
+          runbook_url: catalog/runbooks/lock-contention.md
           dashboard: "http://localhost:3000/d/database"
 
   - name: queue
@@ -164,7 +165,7 @@ groups:
         annotations:
           summary: "notifications queue backlog is {{ $value }} and growing"
           description: "Redis list notifications has more than 100 jobs and is still growing for 5m."
-          runbook_url: catalog/runbooks/queue.md
+          runbook_url: catalog/runbooks/queue-stalled.md
           dashboard: "http://localhost:3000/d/cache-queue"
 
       - alert: NotifierStalled
@@ -176,7 +177,7 @@ groups:
         annotations:
           summary: "notifier processed no job for 2m while jobs are queued"
           description: "The notifications list has {{ $value }} jobs but the notifier has not completed a job for more than 120s."
-          runbook_url: catalog/runbooks/queue.md
+          runbook_url: catalog/runbooks/queue-stalled.md
           dashboard: "http://localhost:3000/d/cache-queue"
 
   - name: dependencies
@@ -193,5 +194,5 @@ groups:
         annotations:
           summary: "payments -> mock-provider failing: {{ $value | humanizePercentage }}"
           description: "More than 10% of payments' calls to the external mock-provider failed (non-2xx, timeout or error) for 2m. mock-provider is outside our control."
-          runbook_url: catalog/runbooks/dependency.md
+          runbook_url: catalog/runbooks/external-dependency.md
           dashboard: "http://localhost:3000/d/service?var-service=payments"

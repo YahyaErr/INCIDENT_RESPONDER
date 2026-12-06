@@ -1,0 +1,1 @@
+date,run_id,scenario_id,category,difficulty,incident_start,first_alert_at,first_alert,resolved,resolved_at,time_to_resolve_s,time_to_done_s,expected_outcome,outcome,diagnosis
