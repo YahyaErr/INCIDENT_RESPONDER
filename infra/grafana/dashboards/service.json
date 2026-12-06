@@ -598,8 +598,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(container_memory_working_set_bytes{service=\"$service\"})",
-          "legendFormat": "container working set",
+          "expr": "max(container_memory_rss{service=\"$service\"})",
+          "legendFormat": "container RSS",
           "instant": false,
           "range": true
         },

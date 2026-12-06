@@ -4,17 +4,22 @@ Every query in every service uses `async with db.connection()` (or `db.transacti
 so connection acquire/release lives in exactly one place.
 """
 
+import random
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import asyncpg
 
-from common import metrics
+from common import control, metrics
 from common.config import BaseServiceSettings
 
 _pool: asyncpg.Pool | None = None
 _acquire_timeout: float = 5.0
+# Connections handed off by the error path below; kept referenced so they stay open.
+_orphans: list[asyncpg.Connection] = []
+
+control.register("leak_conn_on_error", {"probability": 1.0})
 
 
 async def init_pool(settings: BaseServiceSettings) -> None:
@@ -72,10 +77,34 @@ async def connection() -> AsyncIterator[asyncpg.Connection]:
     finally:
         waiting.dec()
         metrics.DB_POOL_ACQUIRE.labels(svc).observe(time.perf_counter() - start)
+    give_back = True
     try:
         yield conn
+    except BaseException:
+        leak = control.get("leak_conn_on_error")
+        give_back = not (leak is not None and random.random() < leak["probability"])
+        raise
     finally:
-        await _pool.release(conn)
+        if give_back:
+            await _pool.release(conn)
+        else:
+            _orphan(conn)
+
+
+def _orphan(proxy) -> None:
+    """Drop a checked-out connection from the pool WITHOUT closing it.
+
+    The pool slot is freed (the pool opens a replacement later) while the server session
+    stays open, so sessions pile up in Postgres beyond DB_POOL_MAX. Uses asyncpg 0.32
+    internals (PoolConnectionHolder._con/_release, Connection._pool_holder); asyncpg is
+    pinned in uv.lock.
+    """
+    holder = proxy._holder
+    raw = holder._con
+    holder._con = None
+    raw._pool_holder = None
+    holder._release()
+    _orphans.append(raw)
 
 
 @asynccontextmanager

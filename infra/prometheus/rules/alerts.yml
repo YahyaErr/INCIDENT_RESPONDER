@@ -72,22 +72,24 @@ groups:
   - name: resources
     rules:
       - alert: MemoryGrowth
-        # Linear prediction from the last 15m reaches the container limit within 30m, and the
-        # container already uses more than half of it (filters out warm-up growth).
+        # RSS (anonymous memory), not the working set: the working set also counts reclaimable
+        # kernel slab (dentries), which sits near the limit on long-running containers and never
+        # causes an OOM. Linear prediction from the last 10m reaches the limit within 30m, and
+        # RSS is already above 40% of it (normal RSS is ~25%; filters out warm-up growth).
         expr: |
           max by (service) (
             (
-              predict_linear(container_memory_working_set_bytes{service!=""}[15m], 1800)
+              predict_linear(container_memory_rss{service!=""}[10m], 1800)
                 > container_spec_memory_limit_bytes{service!=""}
             )
-            and (container_memory_working_set_bytes{service!=""} / container_spec_memory_limit_bytes{service!=""} > 0.5)
+            and (container_memory_rss{service!=""} / container_spec_memory_limit_bytes{service!=""} > 0.4)
             and container_spec_memory_limit_bytes{service!=""} > 0
           )
-        for: 5m
+        for: 2m
         labels: { severity: warning, category: memory }
         annotations:
           summary: "{{ $labels.service }} memory will hit its limit within 30m"
-          description: "Working set of {{ $labels.service }} is above 50% of its memory limit and growing fast enough to reach it within 30m."
+          description: "Resident memory (RSS) of {{ $labels.service }} is above 40% of its memory limit and growing fast enough to reach it within 30m."
           runbook_url: catalog/runbooks/memory.md
           dashboard: "http://localhost:3000/d/service?var-service={{ $labels.service }}"
 

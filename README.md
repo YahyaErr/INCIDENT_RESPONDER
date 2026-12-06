@@ -26,4 +26,4 @@ make check-obs  # metrics, logs and tracing end to end
 make help    # all commands
 ```
 
-Status: Phase 2
+Status: Phase 3 (in progress: Part A, fault and feature flags, done)

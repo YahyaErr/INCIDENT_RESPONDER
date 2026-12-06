@@ -16,7 +16,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 0. Foundation (repo layout, compose with postgres/redis, Makefile, CI)  <- done
 1. Services  <- done
 2. Observability  <- done
-3. Chaos + deployer
+3. Chaos + deployer  <- in progress (A: fault + feature flags done; B deployer, C chaos, D drills)
 4. Executor + safety
 5. Agent v1
 6. Eval
@@ -67,9 +67,6 @@ Only build the current phase. Don't pull later-phase work forward.
   /api/payments/{id} -> payments, POST /api/payments/refund -> payments /refund.
 - Order flow: reserve (inventory, returns unit_price) -> insert pending -> pay -> paid/payment_failed
   (release stock on failure) -> RPUSH "notifications". No DB connection is held across HTTP calls.
-- Fault-flag hook points for Phase 3: `common/db.py` `connection()` (connection leak),
-  `inventory/cache.py` (memory leak), `common/app.py` `_add_middleware` (metrics, Phase 2),
-  `common/logging.py` (JSON logs, Phase 2).
 - Image tags come from `.env` (`<SERVICE>_TAG`); images are `incident-lab/<service>:<tag>`.
 
 ## Observability (Phase 2)
@@ -87,6 +84,33 @@ Only build the current phase. Don't pull later-phase work forward.
   catalog/slos.yaml via slo:* recording rules. Runbook links: catalog/runbooks/<category>.md
   with categories availability, restarts, errors, latency, memory, capacity, db-pool,
   db-connections, db-locks, cache, queue, dependency.
+
+## No-leak rule (Phase 3, the most important rule)
+Everything the agent will see (Prometheus, Loki, deploy history, catalog/) must look like a real
+production incident. Services never log or expose "chaos", "fault", "inject", "scenario",
+scenario ids or fault-flag names; failures show only through real effects. The control port is
+invisible to metrics and logs. Tooling deploys/config changes use actor "ci-pipeline" and neutral
+commit-style messages. Ground truth lives only in the chaos injector's own store. Runbooks
+describe categories in general terms. Fault flags never go in catalog/.
+
+## Fault flags and feature flags (Phase 3 Part A; docs/decisions/0004-fault-and-feature-flags.md)
+- Control port 9001 on every app service (`common/control.py`): stdlib HTTP server in a thread,
+  header `X-Control-Token` = env `CONTROL_TOKEN` (.env). Not published, no metrics, no logs.
+  `GET/POST/DELETE /flags`, `DELETE /flags/<name>`; mock-provider also `GET/POST /admin/config`
+  (latency_ms, error_rate). Flags are in memory: a restart clears them.
+- Flags: inventory `leak_memory {bytes_per_request}` (cache.py); common `leak_conn_on_error
+  {probability}` (db.connection(): detaches the connection from the pool, session stays open);
+  common `block_event_loop {ms_per_request}` (middleware); notifier `stuck_consumer`,
+  `poison_job_crash` (enqueues an old-format job; a real bug in the worker's error handler crashes
+  on it; the job persists in `notifications:processing`, remove with redis-cli LREM).
+- orders: a failed payment raises `PaymentFailed` out of `finalize()`'s DB block (response still
+  201 payment_failed). notifier: reliable queue (BLMOVE to `notifications:processing`), exits if
+  the worker dies.
+- Feature flags: tables `feature_flags`, `feature_flag_changes` (migration 0003, audit trigger,
+  actor from `set local app.actor = '...'`). `common/features.py` `await enabled(name)`, 5s cache.
+  Flags are listed per service in catalog/services.yaml (`feature_flags`).
+- MemoryGrowth and memory panels use `container_memory_rss` (working set includes reclaimable
+  slab and sits near the limit).
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

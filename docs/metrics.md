@@ -49,8 +49,10 @@ DB metrics exist only in services with a database (orders, inventory, payments, 
 | Name | Source | Notes |
 |---|---|---|
 | `up{job="services", service}` | Prometheus | Scrape health of each app service |
-| `container_memory_working_set_bytes{service}` | cAdvisor | `service` from the compose label (relabelled) |
-| `container_spec_memory_limit_bytes{service}` | cAdvisor | 0 when the container has no limit |
+| `container_memory_rss{service}` | cAdvisor | Anonymous (resident) memory; what an OOM is about. Used by MemoryGrowth and the memory panels. `service` from the compose label (relabelled) |
+| `container_memory_working_set_bytes{service}` | cAdvisor | Also counts reclaimable kernel slab, so it sits near the limit on long-running containers; not used for alerting |
+| `container_spec_memory_limit_bytes{service}` | cAdvisor | 0 when the container has no limit. App containers have no swap (`memswap_limit` = memory limit), so hitting it means an OOM kill |
+| `container_oom_events_total{service}` | cAdvisor | OOM kills in the container (counter survives in-place restarts) |
 | `container_cpu_usage_seconds_total{service}` | cAdvisor | |
 | `pg_stat_activity_count{application_name, state, backend_type, wait_event_type, ...}` | postgres_exporter | Connections; `application_name` is the service name |
 | `pg_stat_activity_max_tx_duration{application_name, state, ...}` | postgres_exporter | Age of the oldest transaction per group |
@@ -58,6 +60,7 @@ DB metrics exist only in services with a database (orders, inventory, payments, 
 | `pg_up` | postgres_exporter | |
 | `redis_up`, `redis_memory_used_bytes`, `redis_connected_clients` | redis_exporter | |
 | `redis_key_size{key="notifications"}` | redis_exporter | Queue depth measured outside the notifier (used by queue alerts) |
+| `redis_key_size{key="notifications:processing"}` | redis_exporter | Jobs the notifier has taken but not finished (normally 0 or 1) |
 | `node_filesystem_avail_bytes`, `node_filesystem_size_bytes` | node-exporter | Host disk |
 
 ## Recording rules

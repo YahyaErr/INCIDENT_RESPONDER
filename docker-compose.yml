@@ -8,6 +8,9 @@ x-app-defaults: &app-defaults
     resources:
       limits:
         memory: 256m
+  # No swap (Docker's default allows as much swap as memory): a leak must hit the limit and be
+  # OOM-killed, as it would in production, instead of quietly swapping.
+  memswap_limit: 256m
   networks:
     - backend
   healthcheck:
@@ -24,6 +27,10 @@ x-app-defaults: &app-defaults
 x-db-env: &db-env
   DATABASE_URL: postgresql://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
   DB_ACQUIRE_TIMEOUT: "5"
+
+# Token for the internal control port 9001 (never published). Only the tooling holds it.
+x-control-env: &control-env
+  CONTROL_TOKEN: ${CONTROL_TOKEN:?set in .env}
 
 x-wait-db: &wait-db
   postgres:
@@ -90,6 +97,7 @@ services:
       args:
         SERVICE_VERSION: ${MOCK_PROVIDER_TAG}
     environment:
+      <<: *control-env
       PROVIDER_LATENCY_MS: ${PROVIDER_LATENCY_MS:-50}
       PROVIDER_ERROR_RATE: ${PROVIDER_ERROR_RATE:-0}
 
@@ -102,7 +110,7 @@ services:
       args:
         SERVICE_VERSION: ${INVENTORY_TAG}
     environment:
-      <<: *db-env
+      <<: [*db-env, *control-env]
       REDIS_URL: redis://redis:6379/0
       CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-30}
       DB_POOL_MIN: "2"
@@ -121,7 +129,7 @@ services:
       args:
         SERVICE_VERSION: ${PAYMENTS_TAG}
     environment:
-      <<: *db-env
+      <<: [*db-env, *control-env]
       PROVIDER_URL: http://mock-provider:8000
       HTTP_READ_TIMEOUT: "2"
       DB_POOL_MIN: "2"
@@ -140,7 +148,7 @@ services:
       args:
         SERVICE_VERSION: ${ORDERS_TAG}
     environment:
-      <<: *db-env
+      <<: [*db-env, *control-env]
       REDIS_URL: redis://redis:6379/0
       INVENTORY_URL: http://inventory:8000
       PAYMENTS_URL: http://payments:8000
@@ -165,7 +173,7 @@ services:
       args:
         SERVICE_VERSION: ${NOTIFIER_TAG}
     environment:
-      <<: *db-env
+      <<: [*db-env, *control-env]
       REDIS_URL: redis://redis:6379/0
       DB_POOL_MIN: "1"
       DB_POOL_MAX: "3"
@@ -183,6 +191,7 @@ services:
       args:
         SERVICE_VERSION: ${GATEWAY_TAG}
     environment:
+      <<: *control-env
       ORDERS_URL: http://orders:8000
       INVENTORY_URL: http://inventory:8000
       PAYMENTS_URL: http://payments:8000

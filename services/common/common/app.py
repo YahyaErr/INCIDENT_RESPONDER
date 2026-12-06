@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from common import metrics
+from common import control, metrics
 from common.config import BaseServiceSettings
 from common.logging import get_logger
 from common.middleware import ObservabilityMiddleware
@@ -34,6 +34,7 @@ def create_app(
     async def _lifespan(app: FastAPI):
         # Metrics on a separate internal port; event-loop lag sampled in the background.
         metrics.start_metrics_server()
+        control.start(asyncio.get_running_loop())
         lag_task = asyncio.create_task(metrics.measure_event_loop_lag())
         try:
             if lifespan is None:

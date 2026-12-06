@@ -1,15 +1,26 @@
 """Pure ASGI middleware: trace id, RED metrics by route template, one access-log line."""
 
+import hashlib
 import time
 from typing import Any
 
-from common import metrics, tracing
+from common import control, metrics, tracing
 from common.logging import get_logger
 
 log = get_logger("access")
 _HEADER = tracing.TRACE_HEADER.lower().encode()
 # Probes are measured but not access-logged (Docker calls /ready every 5s).
 _QUIET_ROUTES = {"/health", "/ready"}
+
+control.register("block_event_loop", {"ms_per_request": 200})
+
+
+def _digest_payload(budget_ms: float) -> None:
+    """Synchronous CPU work on the event loop thread."""
+    deadline = time.perf_counter() + budget_ms / 1000
+    block = b"\x00" * 4096
+    while time.perf_counter() < deadline:
+        block = hashlib.sha256(block).digest() * 128
 
 
 class ObservabilityMiddleware:
@@ -37,6 +48,9 @@ class ObservabilityMiddleware:
             await send(message)
 
         try:
+            busy = control.get("block_event_loop")
+            if busy is not None and scope["path"] not in _QUIET_ROUTES:
+                _digest_payload(busy["ms_per_request"])
             await self.app(scope, receive, send_wrapper)
         finally:
             duration = time.perf_counter() - start

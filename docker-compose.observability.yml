@@ -150,8 +150,9 @@ services:
     image: oliver006/redis_exporter:v1.99.0-alpine
     environment:
       REDIS_ADDR: redis://redis:6379
-      # Queue depth measured outside the notifier (used by QueueBacklog / NotifierStalled).
-      REDIS_EXPORTER_CHECK_SINGLE_KEYS: notifications
+      # Queue depth measured outside the notifier (used by QueueBacklog / NotifierStalled),
+      # plus the jobs the notifier is currently handling.
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: notifications,notifications:processing
     depends_on:
       redis:
         condition: service_healthy

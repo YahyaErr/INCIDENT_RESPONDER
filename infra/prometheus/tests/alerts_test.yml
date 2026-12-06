@@ -9,7 +9,7 @@ tests:
   # MemoryGrowth: warm-up step (40 -> 60 MiB, then flat) must NOT fire.
   - interval: 1m
     input_series:
-      - series: 'container_memory_working_set_bytes{service="gateway",id="/a"}'
+      - series: 'container_memory_rss{service="gateway",id="/a"}'
         values: '41943040 50331648 62914560 62914560x40'
       - series: 'container_spec_memory_limit_bytes{service="gateway",id="/a"}'
         values: '268435456x43'
@@ -18,24 +18,26 @@ tests:
         alertname: MemoryGrowth
         exp_alerts: []
 
-  # MemoryGrowth: steady 8 MiB/min climb from 140 MiB fires once above 50% of the limit.
+  # MemoryGrowth: a leak of 16 MiB/min starting at 11m from a flat 60 MiB (OOM would be at
+  # ~23m). RSS passes 40% of the limit at 14m; the 10m regression catches up and, after the
+  # 2m hold, the alert fires at 17m, ~6m after the leak starts.
   - interval: 1m
     input_series:
-      - series: 'container_memory_working_set_bytes{service="inventory",id="/b"}'
-        values: '146800640+8388608x20'
+      - series: 'container_memory_rss{service="inventory",id="/b"}'
+        values: '62914560x10 62914560+16777216x12'
       - series: 'container_spec_memory_limit_bytes{service="inventory",id="/b"}'
-        values: '268435456x20'
+        values: '268435456x23'
     alert_rule_test:
-      - eval_time: 4m
+      - eval_time: 16m
         alertname: MemoryGrowth
         exp_alerts: []
-      - eval_time: 10m
+      - eval_time: 17m
         alertname: MemoryGrowth
         exp_alerts:
           - exp_labels: { service: inventory, severity: warning, category: memory }
             exp_annotations:
               summary: "inventory memory will hit its limit within 30m"
-              description: "Working set of inventory is above 50% of its memory limit and growing fast enough to reach it within 30m."
+              description: "Resident memory (RSS) of inventory is above 40% of its memory limit and growing fast enough to reach it within 30m."
               runbook_url: catalog/runbooks/memory.md
               dashboard: "http://localhost:3000/d/service?var-service=inventory"
 

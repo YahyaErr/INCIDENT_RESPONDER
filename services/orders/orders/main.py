@@ -38,6 +38,10 @@ class OrderOut(BaseModel):
     payment_id: int | None = None
 
 
+class PaymentFailed(Exception):
+    """The charge did not succeed; the order is recorded as payment_failed."""
+
+
 settings = Settings()
 log = get_logger("orders")
 
@@ -60,6 +64,18 @@ app = create_app(
     lifespan=lifespan,
     ready_checks={"db": db.ping, "redis": lambda: app.state.redis.ping()},
 )
+
+
+async def finalize(order_id: int, paid: bool) -> None:
+    """Record the final status. Raises PaymentFailed after recording a failed payment."""
+    async with db.connection() as conn:
+        await conn.execute(
+            "update orders set status = $1 where id = $2",
+            "paid" if paid else "payment_failed",
+            order_id,
+        )
+        if not paid:
+            raise PaymentFailed(order_id)
 
 
 async def release_stock(order_id: int | None, product_id: int, qty: int) -> None:
@@ -123,9 +139,9 @@ async def create_order(body: OrderIn):
 
     # 4) final status; give stock back on failure
     status = "paid" if paid else "payment_failed"
-    async with db.connection() as conn:
-        await conn.execute("update orders set status = $1 where id = $2", status, order["id"])
-    if not paid:
+    try:
+        await finalize(order["id"], paid)
+    except PaymentFailed:
         await release_stock(order["id"], body.product_id, body.qty)
 
     # 5) notification job

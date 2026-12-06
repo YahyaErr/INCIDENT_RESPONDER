@@ -323,7 +323,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Container memory (working set)",
+      "title": "Container memory (RSS)",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -336,7 +336,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (service) (container_memory_working_set_bytes{service!=\"\"})",
+          "expr": "max by (service) (container_memory_rss{service!=\"\"})",
           "legendFormat": "{{service}}",
           "instant": false,
           "range": true
