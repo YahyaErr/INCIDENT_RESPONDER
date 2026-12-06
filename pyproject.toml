@@ -3,7 +3,7 @@
 # file by walking up the directory tree.
 
 [tool.uv.workspace]
-members = ["services/*", "infra/alert-sink"]
+members = ["services/*", "infra/alert-sink", "deployer"]
 
 [tool.ruff]
 target-version = "py312"
@@ -13,4 +13,4 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["common", "gateway", "orders", "inventory", "payments", "notifier", "mock_provider", "alert_sink"]
+known-first-party = ["common", "gateway", "orders", "inventory", "payments", "notifier", "mock_provider", "alert_sink", "deployer"]

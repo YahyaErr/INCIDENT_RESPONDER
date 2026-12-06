@@ -1,5 +1,6 @@
 // Steady traffic mix via constant-arrival-rate: 50% GET stock, 30% POST order,
-// 10% GET order, 10% refund of an existing paid payment.
+// 10% GET order, 10% refund of an existing paid payment, plus 5% gift-card purchases
+// (404 is expected while the feature is off).
 // Env: RATE (requests/s total, default 20), DURATION (e.g. 3m, default 10m), BASE_URL.
 import http from 'k6/http';
 import exec from 'k6/execution';
@@ -39,6 +40,7 @@ export const options = {
     create_order: scenario(0.3, 'createOrder'),
     get_order: scenario(0.1, 'getOrder'),
     refund: scenario(0.1, 'refund'),
+    gift_card: scenario(0.05, 'giftCard'),
   },
   thresholds: {
     'http_req_failed{type:load}': ['rate<0.001'],
@@ -86,6 +88,14 @@ export function getOrder(data) {
   const id = data.orderIds[Math.floor(Math.random() * data.orderIds.length)];
   const r = http.get(`${BASE}/api/orders/${id}`);
   check(r, { 'order 200': (x) => x.status === 200 });
+}
+
+const GIFT_CARD_OK = { ...HEADERS, responseCallback: http.expectedStatuses(201, 404) };
+
+export function giftCard() {
+  const body = JSON.stringify({ customer_id: rnd(1000), amount: '25.00' });
+  const r = http.post(`${BASE}/api/payments/gift-cards`, body, GIFT_CARD_OK);
+  check(r, { 'gift card 201/404': (x) => x.status === 201 || x.status === 404 });
 }
 
 export function refund(data) {

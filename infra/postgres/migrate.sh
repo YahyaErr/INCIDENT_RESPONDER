@@ -14,6 +14,7 @@ for f in /migrations/migrations/*.sql; do
     echo "apply   $v"
     { cat "$f"; printf '\ninsert into schema_migrations (version) values (%s);\n' "'$v'"; } |
         psql -v ON_ERROR_STOP=1 -q --single-transaction \
-            -v monitoring_password="${MONITORING_PASSWORD:?MONITORING_PASSWORD is not set}" -f -
+            -v monitoring_password="${MONITORING_PASSWORD:?MONITORING_PASSWORD is not set}" \
+            -v app_password="${APP_DB_PASSWORD:?APP_DB_PASSWORD is not set}" -f -
 done
 echo "migrations done"

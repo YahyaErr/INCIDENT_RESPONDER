@@ -16,7 +16,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 0. Foundation (repo layout, compose with postgres/redis, Makefile, CI)  <- done
 1. Services  <- done
 2. Observability  <- done
-3. Chaos + deployer  <- in progress (A: fault + feature flags done; B deployer, C chaos, D drills)
+3. Chaos + deployer  <- in progress (A flags, B deployer done; C chaos, D drills)
 4. Executor + safety
 5. Agent v1
 6. Eval
@@ -37,10 +37,10 @@ Only build the current phase. Don't pull later-phase work forward.
 - catalog/slos.yaml  SLOs; alert thresholds must match it
 - docs/metrics.md  every metric name, type and label (the agent's tools rely on it)
 - catalog/services.yaml  ports, dependencies, owners, DB pool budget (agent reads this)
+- deployer/  deploys releases, config changes, scaling; change history (Phase 3 Part B)
 - infra/{prometheus,alertmanager,loki,alloy,grafana}/  observability config
 - chaos/  chaos injector and scenario ground truth
 - executor/  allowlisted action executor
-- deployer/  deploys good/bad service versions
 - agent/  LLM incident responder
 - eval/  eval harness
 - ui/  Next.js UI
@@ -58,6 +58,8 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make lint`: ruff, hadolint, promtool (check config/rules, test rules), amtool
 - `make targets`: Prometheus target health; `make alerts`: what alert-sink received
 - `make check-obs`: targets up, build_info, Loki logs per service, one trace across 4 services
+- `make images`: baseline images + every release variant (see "Release variants")
+- `make deploy s=<service> tag=<x.y.z> [msg=] [actor=]`, `make deploys [s=] [since=2h]`
 - `make inject id=<scenario>`, `make eval`: placeholders (Phases 3, 6)
 
 ## Architecture notes (Phase 1)
@@ -111,6 +113,24 @@ describe categories in general terms. Fault flags never go in catalog/.
   Flags are listed per service in catalog/services.yaml (`feature_flags`).
 - MemoryGrowth and memory panels use `container_memory_rss` (working set includes reclaimable
   slab and sits near the limit).
+
+## Release variants and deployer (Phase 3 Part B; docs/decisions/0003-deployer.md)
+- Same source for every image; the `SERVICE_VERSION` build arg (= tag) selects changes via
+  `common/release.py` (`RELEASES` per service). Variants: payments 1.0.1 (refund KeyError),
+  1.0.2 (startup crash), 1.1.0 (gift cards, bug behind `gift_cards_enabled`); inventory 1.0.1
+  (N+1, slow), 1.0.2 (leak always on), 1.0.3 (decoy); orders 1.0.1 (connection handoff on
+  payment failure), 1.1.0 (migration orders/1.1.0/0001 renames customer_id -> customer_ref;
+  rollback to 1.0.0 breaks POST /orders). Revert that migration with
+  `alter table orders rename column customer_ref to customer_id` + delete its schema_migrations row.
+- Deployer: `deployer/`, compose file docker-compose.tooling.yml, 127.0.0.1:8091. Talks to Docker
+  through wollomatic/socket-proxy (regex allowlist: inspect/create/start/stop/rename/remove,
+  archive, image inspect; no exec/kill/pull). History in SQLite (volume deployer_data) + feature
+  flag changes from Postgres. Recreated containers get config-hash "deployer", so `make up`
+  restores the baseline tags from .env. `make load` runs k6 with --no-deps.
+- Postgres: services connect as `app_rw` (migration 0004, APP_DB_PASSWORD), admin user only for
+  migrations/deployer/seed. `reserved_connections=5` for `monitoring`. Pools recycle connections
+  after DB_POOL_MAX_QUERIES (2000). App containers have `memswap_limit` = memory limit (no swap).
+- k6 also buys gift cards (5% of RATE, 404 expected while the flag is off).
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

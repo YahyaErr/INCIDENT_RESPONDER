@@ -24,8 +24,9 @@ x-app-defaults: &app-defaults
     retries: 10
     start_period: 10s
 
+# Services use the non-superuser app_rw role (migration 0004).
 x-db-env: &db-env
-  DATABASE_URL: postgresql://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+  DATABASE_URL: postgresql://app_rw:${APP_DB_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
   DB_ACQUIRE_TIMEOUT: "5"
 
 # Token for the internal control port 9001 (never published). Only the tooling holds it.
@@ -41,7 +42,9 @@ x-wait-db: &wait-db
 services:
   postgres:
     image: postgres:18.7-alpine3.23
-    command: ["postgres", "-c", "max_connections=100"]
+    # reserved_connections: slots only roles with pg_use_reserved_connections (monitoring) may
+    # use, so the exporter still connects when apps exhaust max_connections.
+    command: ["postgres", "-c", "max_connections=100", "-c", "reserved_connections=5"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
@@ -79,6 +82,7 @@ services:
       PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       PGDATABASE: ${POSTGRES_DB}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set in .env}
     volumes:
       - ./infra/postgres:/migrations:ro
     networks:

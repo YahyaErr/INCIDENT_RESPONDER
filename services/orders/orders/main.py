@@ -8,11 +8,18 @@ import redis.asyncio as aioredis
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from common import db, tracing
+from common import db, release, tracing
 from common.app import create_app
 from common.config import BaseServiceSettings
 from common.http import make_client
 from common.logging import get_logger
+
+# Release notes: which changes each release of this service shipped.
+RELEASES: dict[str, set[str]] = {
+    "1.0.1": {"finalize_connection_reuse"},
+    "1.1.0": {"customer_ref"},
+}
+CUSTOMER_COLUMN = "customer_ref" if release.includes(RELEASES, "customer_ref") else "customer_id"
 
 
 class Settings(BaseServiceSettings):
@@ -48,7 +55,10 @@ log = get_logger("orders")
 
 @asynccontextmanager
 async def lifespan(app):
-    await db.init_pool(settings)
+    await db.init_pool(
+        settings,
+        error_handoff=1.0 if release.includes(RELEASES, "finalize_connection_reuse") else None,
+    )
     app.state.inventory = make_client(settings, "inventory", settings.inventory_url)
     app.state.payments = make_client(settings, "payments", settings.payments_url)
     app.state.redis = aioredis.from_url(settings.redis_url, decode_responses=True)
@@ -111,7 +121,7 @@ async def create_order(body: OrderIn):
     try:
         async with db.connection() as conn:
             order = await conn.fetchrow(
-                "insert into orders (customer_id, product_id, qty, amount, status)"
+                f"insert into orders ({CUSTOMER_COLUMN}, product_id, qty, amount, status)"
                 " values ($1, $2, $3, $4, 'pending') returning *",
                 body.customer_id,
                 body.product_id,
@@ -155,7 +165,9 @@ async def create_order(body: OrderIn):
     except Exception:
         log.exception("POST /orders: order=%s notification push failed", order["id"])
 
-    return {**dict(order), "status": status, "payment_id": payment_id}
+    out = {**dict(order), "status": status, "payment_id": payment_id}
+    out["customer_id"] = out.pop(CUSTOMER_COLUMN)
+    return out
 
 
 @app.get("/orders/{order_id}", response_model=OrderOut)

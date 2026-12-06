@@ -30,8 +30,8 @@ ROUTES = {
     "stock": ("inventory", settings.inventory_url, "/stock"),
     "payments": ("payments", settings.payments_url, "/payments"),
 }
-# payments exposes /pay and /refund at its root, so these two skip the /payments prefix.
-PAYMENTS_ROOT_PATHS = {"pay", "refund"}
+# payments exposes these at its root, so they skip the /payments prefix.
+PAYMENTS_ROOT_PATHS = {"pay", "refund", "gift-cards"}
 
 
 @asynccontextmanager

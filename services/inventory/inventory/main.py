@@ -9,7 +9,12 @@ from common import db
 from common.app import create_app
 from common.config import BaseServiceSettings
 from common.logging import get_logger
+from common.release import includes as release_includes
 from inventory import cache
+from inventory.release_notes import RELEASES
+
+# How many similarly priced products to warm into the cache on a stock read.
+RELATED_PREFETCH = 200
 
 
 class Settings(BaseServiceSettings):
@@ -55,8 +60,28 @@ app = create_app(
 )
 
 
+async def prefetch_related(product_id: int) -> None:
+    """Warm the cache with stock of similarly priced products (shown next to this one)."""
+    async with db.connection() as conn:
+        related = await conn.fetch(
+            "select id from products where id <> $1"
+            " order by abs(price - (select price from products where id = $1)) limit $2",
+            product_id,
+            RELATED_PREFETCH,
+        )
+        for row in related:
+            quantity = await conn.fetchval(
+                "select quantity from stock where product_id = $1", row["id"]
+            )
+            price = await conn.fetchval("select price from products where id = $1", row["id"])
+            if price is not None:
+                await cache.put(app.state.redis, row["id"], quantity, settings.cache_ttl_seconds)
+
+
 @app.get("/stock/{product_id}", response_model=StockOut)
 async def get_stock(product_id: int):
+    if release_includes(RELEASES, "related_stock_prefetch"):
+        await prefetch_related(product_id)
     quantity = await cache.get(app.state.redis, product_id)
     if quantity is not None:
         return StockOut(product_id=product_id, quantity=quantity, cached=True)

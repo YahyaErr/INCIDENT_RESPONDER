@@ -16,6 +16,11 @@ across ~40 scenarios, and a Next.js UI shows a live timeline.
 Grafana http://localhost:3000 (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`), Prometheus
 http://localhost:9090, Alertmanager http://localhost:9093. Ports are configurable in `.env`.
 
+## Deploys
+Deployer API http://localhost:8091: `make images` builds every release, `make deploy s=payments
+tag=1.0.1` rolls one out, `make deploys` shows what changed (deploys, config, scaling, feature
+flags). `make up` restores the baseline tags from `.env`.
+
 ## Quick start
 ```
 cp .env.example .env
@@ -26,4 +31,4 @@ make check-obs  # metrics, logs and tracing end to end
 make help    # all commands
 ```
 
-Status: Phase 3 (in progress: Part A, fault and feature flags, done)
+Status: Phase 3 (in progress: Parts A flags and B deployer done)

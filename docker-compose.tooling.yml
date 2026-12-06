@@ -1,0 +1,75 @@
+# Tooling that changes the system: the deployer and its Docker socket proxy (Phase 3).
+# Published on 127.0.0.1 only. See docs/decisions/0003-deployer.md.
+
+services:
+  # Docker API for the deployer, limited to the calls it needs (regex per method). No exec,
+  # no image pulls/builds, no volumes/networks changes, no bind mounts.
+  deployer-docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    restart: unless-stopped
+    command:
+      - -loglevel=WARN
+      - -logjson
+      - -listenip=0.0.0.0
+      - -allowfrom=deployer
+      - -allowbindmountfrom=/nonexistent
+      - -allowGET=^(/v[0-9.]+)?/(_ping|containers/json|containers/[a-zA-Z0-9_.-]+/(json|archive)|images/.+/json)$$
+      - -allowPOST=^(/v[0-9.]+)?/containers/(create|[a-zA-Z0-9_.-]+/(start|stop|rename))$$
+      - -allowDELETE=^(/v[0-9.]+)?/containers/[a-zA-Z0-9_.-]+$$
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - deployer-docker
+    # The socket is root:docker 0660. uid 0 with every capability dropped can open it as its
+    # owner and do nothing else (read-only filesystem, no-new-privileges).
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  deployer:
+    image: incident-lab/deployer:1.0.0
+    build:
+      context: .
+      dockerfile: deployer/Dockerfile
+      args:
+        SERVICE_VERSION: 1.0.0
+    restart: unless-stopped
+    environment:
+      DOCKER_URL: http://deployer-docker-proxy:2375
+      COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:?set in .env}
+      # Admin role: release migrations need DDL; superuser slots keep it working when apps
+      # exhaust max_connections.
+      ADMIN_DATABASE_URL: postgresql://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+    volumes:
+      - deployer_data:/data
+    ports:
+      - "127.0.0.1:${DEPLOYER_PORT:-8091}:8000"
+    networks:
+      - backend
+      - edge
+      - deployer-docker
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3)"
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      start_period: 10s
+    depends_on:
+      deployer-docker-proxy:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+volumes:
+  deployer_data:
+
+networks:
+  # Only the deployer and its proxy.
+  deployer-docker:
+    driver: bridge
+    internal: true

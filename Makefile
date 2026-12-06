@@ -1,6 +1,6 @@
 # Self-documenting: every target with a "## description" comment shows up in `make help`.
 
-COMPOSE_FLAGS := --env-file .env -f docker-compose.yml -f docker-compose.observability.yml
+COMPOSE_FLAGS := --env-file .env -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.tooling.yml
 COMPOSE       := docker compose $(COMPOSE_FLAGS)
 RUFF_VERSION  := 0.17.6
 HADOLINT_IMG  := hadolint/hadolint:v2.15.1
@@ -9,10 +9,15 @@ AM_IMG        := prom/alertmanager:v0.35.1
 PROMTOOL      := docker run --rm -v $(CURDIR)/infra/prometheus:/etc/prometheus:ro -w /etc/prometheus --entrypoint promtool $(PROM_IMG)
 RATE          ?= 20
 DURATION      ?= 10m
+# Release variants built by `make images` (baselines come from compose, tags in .env).
+VARIANTS      := payments:1.0.1 payments:1.0.2 payments:1.1.0 inventory:1.0.1 inventory:1.0.2 \
+                 inventory:1.0.3 orders:1.0.1 orders:1.1.0
+DEPLOYER      = http://127.0.0.1:$${DEPLOYER_PORT:-8091}
+actor         ?= $(USER)
 export COMPOSE
 
 .DEFAULT_GOAL := help
-.PHONY: help build up down reset ps logs seed smoke lint load targets alerts check-obs inject eval
+.PHONY: help build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys inject eval
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -60,7 +65,7 @@ smoke: .env ## End-to-end smoke test through the gateway
 	./scripts/smoke.sh
 
 load: .env ## Run k6 load: make load RATE=20 DURATION=10m
-	$(COMPOSE) --profile load run --rm -e RATE=$(RATE) -e DURATION=$(DURATION) k6
+	$(COMPOSE) --profile load run --rm --no-deps -e RATE=$(RATE) -e DURATION=$(DURATION) k6
 
 targets: .env ## Show Prometheus scrape target health
 	@. ./.env; curl -fsS http://127.0.0.1:$${PROMETHEUS_PORT:-9090}/api/v1/targets | python3 -c 'import sys,json; [print(t["health"].ljust(8), t["labels"]["job"].ljust(18), t["scrapeUrl"].ljust(42), t["lastError"]) for t in json.load(sys.stdin)["data"]["activeTargets"]]'
@@ -70,6 +75,23 @@ alerts: .env ## Print what alert-sink has received (oldest first)
 
 check-obs: .env ## Verify targets, build_info, Loki logs and cross-service tracing
 	./scripts/check-observability.sh
+
+images: .env ## Build baseline images and every release variant
+	$(COMPOSE) build
+	@for v in $(VARIANTS); do svc=$${v%%:*}; tag=$${v##*:}; \
+		echo "build incident-lab/$$svc:$$tag"; \
+		docker build -q --build-arg SERVICE_VERSION=$$tag -t incident-lab/$$svc:$$tag \
+			-f services/$$svc/Dockerfile . >/dev/null || exit 1; done
+	@docker images --format '{{.Repository}}:{{.Tag}}' 'incident-lab/*' | sort
+
+deploy: .env ## Deploy a release: make deploy s=payments tag=1.0.1 [msg="..."] [actor=you]
+	@test -n "$(s)" -a -n "$(tag)" || { echo "usage: make deploy s=<service> tag=<x.y.z>"; exit 1; }
+	@. ./.env; curl -sS -X POST $(DEPLOYER)/deploy -H 'Content-Type: application/json' \
+		-d '{"service":"$(s)","tag":"$(tag)","actor":"$(actor)","message":"$(msg)"}' | python3 -m json.tool
+
+deploys: .env ## Change history: make deploys [s=payments] [since=2h]
+	@. ./.env; curl -fsS -G $(DEPLOYER)/deploys --data-urlencode "service=$(s)" --data-urlencode "since=$(since)" | \
+		python3 -c 'import sys,json; d=json.load(sys.stdin); [print(c["time"], c["kind"].ljust(12), (c.get("service") or "-").ljust(13), c["actor"].ljust(12), c["message"], ("[" + c["status"] + ", health=" + str(c.get("health")) + "]") if "status" in c else "", ("migrations=" + ",".join(c["migrations"])) if c.get("migrations") else "", ("diff=" + json.dumps(c["config_diff"])) if c.get("config_diff") else "") for c in d["changes"]] or print("(no changes)"); [print("note:", n) for n in d["notes"]]'
 
 inject: ## Inject a chaos scenario: make inject id=<scenario> (placeholder)
 	@echo "Not implemented yet - Phase 3"

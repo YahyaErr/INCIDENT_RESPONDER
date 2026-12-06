@@ -14,6 +14,9 @@
 postgres:
   max_connections: 100
   app_pool_max_total: 33
+  app_role: app_rw            # services; DML only
+  reserved_connections: 5     # kept for monitoring
+  superuser_reserved_connections: 3
 
 services:
   gateway:
@@ -96,6 +99,15 @@ services:
       Stands in for a third-party payment provider and is OUTSIDE OUR CONTROL: its latency and
       error rate are its own behaviour. Remediate on our side (retries, timeouts, failing
       gracefully), never by "fixing" the provider.
+
+change_history:
+  source: deployer GET /deploys?service=&since=   # make deploys
+  includes: [deploys (from/to version, migrations), config changes (masked diff), scaling,
+             feature flag changes]
+  notes: >-
+    "What changed recently" has one source. Releases are semver tags; build_info{version}
+    shows what is running. Release migrations are recorded per release; a rollback does not
+    undo a migration.
 
 resources:
   postgres:

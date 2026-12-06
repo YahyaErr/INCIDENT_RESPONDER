@@ -16,21 +16,27 @@ from common.config import BaseServiceSettings
 
 _pool: asyncpg.Pool | None = None
 _acquire_timeout: float = 5.0
+_handoff_default: dict | None = None
 # Connections handed off by the error path below; kept referenced so they stay open.
 _orphans: list[asyncpg.Connection] = []
 
 control.register("leak_conn_on_error", {"probability": 1.0})
 
 
-async def init_pool(settings: BaseServiceSettings) -> None:
-    global _pool, _acquire_timeout
+async def init_pool(settings: BaseServiceSettings, error_handoff: float | None = None) -> None:
+    """`error_handoff`: probability that a connection leaving on an exception is handed off
+    instead of returned to the pool (see _orphan)."""
+    global _pool, _acquire_timeout, _handoff_default
     if not settings.database_url:
         raise RuntimeError("DATABASE_URL is not set")
     _acquire_timeout = settings.db_acquire_timeout
+    _handoff_default = None if error_handoff is None else {"probability": error_handoff}
     _pool = await asyncpg.create_pool(
         dsn=settings.database_url,
         min_size=settings.db_pool_min,
         max_size=settings.db_pool_max,
+        # Recycle connections after this many queries (they are reopened on demand).
+        max_queries=settings.db_pool_max_queries,
         # Lets pg_stat_activity (and postgres_exporter) group connections per service.
         server_settings={"application_name": settings.service_name},
     )
@@ -81,7 +87,7 @@ async def connection() -> AsyncIterator[asyncpg.Connection]:
     try:
         yield conn
     except BaseException:
-        leak = control.get("leak_conn_on_error")
+        leak = control.get("leak_conn_on_error") or _handoff_default
         give_back = not (leak is not None and random.random() < leak["probability"])
         raise
     finally:
