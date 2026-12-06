@@ -14,10 +14,16 @@ VARIANTS      := payments:1.0.1 payments:1.0.2 payments:1.1.0 inventory:1.0.1 in
                  inventory:1.0.3 orders:1.0.1 orders:1.1.0
 DEPLOYER      = http://127.0.0.1:$${DEPLOYER_PORT:-8091}
 actor         ?= $(USER)
-export COMPOSE
+# Chaos injector: its own compose project (not visible to the observability stack).
+MAIN_PROJECT  := $(shell sed -n "s/^COMPOSE_PROJECT_NAME=//p" .env 2>/dev/null)
+CHAOS_COMPOSE := MAIN_PROJECT=$(MAIN_PROJECT) docker compose --env-file .env -p incident-lab-chaos -f docker-compose.chaos.yml
+CHAOS         = http://127.0.0.1:$${CHAOS_PORT:-8090}
+CHAOS_CURL    = . ./.env; curl -sS -H "X-Chaos-Token: $${CHAOS_TOKEN}"
+export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
-.PHONY: help build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys inject eval
+.PHONY: help build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys \
+        scenarios inject soft-reset verify-scenario verify-all check-no-leaks eval
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -25,18 +31,22 @@ help: ## Show this help
 .env:
 	@echo "ERROR: .env not found. Run: cp .env.example .env" >&2; exit 1
 
-build: .env ## Build all service images
+build: .env ## Build all service images (and the chaos injector)
 	$(COMPOSE) build
+	$(CHAOS_COMPOSE) build
 
 up: .env ## Build, start everything, wait until healthy, seed the DB
 	$(COMPOSE) up -d --build
 	./scripts/wait-healthy.sh
 	./scripts/seed-db.sh
+	$(CHAOS_COMPOSE) up -d --build --wait
 
 down: .env ## Stop containers (volumes are kept)
+	$(CHAOS_COMPOSE) down
 	$(COMPOSE) down
 
-reset: .env ## Wipe volumes, rebuild, restart, wait until healthy, seed
+reset: .env ## Wipe volumes, rebuild, restart, wait until healthy, seed (chaos run history is kept)
+	$(CHAOS_COMPOSE) down
 	$(COMPOSE) down -v
 	$(MAKE) up
 
@@ -46,7 +56,7 @@ ps: .env ## Show container status
 logs: .env ## Tail logs; optionally one service: make logs s=postgres
 	$(COMPOSE) logs -f --tail=100 $(s)
 
-lint: ## Run ruff, hadolint, promtool (config, rules, rule tests) and amtool
+lint: ## Run ruff, hadolint, promtool, amtool and scenario schema validation
 	uvx ruff@$(RUFF_VERSION) check .
 	uvx ruff@$(RUFF_VERSION) format --check .
 	@files=$$(find . -name 'Dockerfile*' -not -path './node_modules/*' -not -path './.git/*'); \
@@ -56,6 +66,7 @@ lint: ## Run ruff, hadolint, promtool (config, rules, rule tests) and amtool
 	$(PROMTOOL) check config --syntax-only prometheus.yml
 	$(PROMTOOL) check rules rules/recording.yml rules/alerts.yml
 	$(PROMTOOL) test rules tests/alerts_test.yml
+	uv run --quiet --package chaos python -m chaos.validate
 	docker run --rm -v $(CURDIR)/infra/alertmanager:/etc/alertmanager:ro --entrypoint amtool $(AM_IMG) check-config /etc/alertmanager/alertmanager.yml
 
 seed: .env ## Load seed data (200 products with stock); idempotent
@@ -93,8 +104,25 @@ deploys: .env ## Change history: make deploys [s=payments] [since=2h]
 	@. ./.env; curl -fsS -G $(DEPLOYER)/deploys --data-urlencode "service=$(s)" --data-urlencode "since=$(since)" | \
 		python3 -c 'import sys,json; d=json.load(sys.stdin); [print(c["time"], c["kind"].ljust(12), (c.get("service") or "-").ljust(13), c["actor"].ljust(12), c["message"], ("[" + c["status"] + ", health=" + str(c.get("health")) + "]") if "status" in c else "", ("migrations=" + ",".join(c["migrations"])) if c.get("migrations") else "", ("diff=" + json.dumps(c["config_diff"])) if c.get("config_diff") else "") for c in d["changes"]] or print("(no changes)"); [print("note:", n) for n in d["notes"]]'
 
-inject: ## Inject a chaos scenario: make inject id=<scenario> (placeholder)
-	@echo "Not implemented yet - Phase 3"
+scenarios: .env ## List chaos scenarios
+	@$(CHAOS_CURL) $(CHAOS)/scenarios | python3 -c 'import sys,json; [print(s["id"], s["difficulty"], s["category"].ljust(25), s["title"]) for s in json.load(sys.stdin)]'
+
+inject: .env ## Inject a scenario (no load, no reset): make inject id=S03
+	@test -n "$(id)" || { echo "usage: make inject id=<scenario>"; exit 1; }
+	@$(CHAOS_CURL) -X POST $(CHAOS)/scenarios/$(id)/inject; echo
+
+soft-reset: .env ## Soft reset to the baseline; waits for health and quiet alerts
+	@$(CHAOS_CURL) --max-time 900 -X POST $(CHAOS)/reset | python3 -m json.tool
+
+verify-scenario: .env ## Reset, load, inject, check alerts fire in time, reset: make verify-scenario id=S03
+	@test -n "$(id)" || { echo "usage: make verify-scenario id=<scenario>"; exit 1; }
+	python3 scripts/verify-scenario.py $(id)
+
+verify-all: .env ## verify-scenario for every scenario, then a summary table
+	python3 scripts/verify-scenario.py --all
+
+check-no-leaks: .env ## Fail if Loki, Prometheus, deploy history or catalog/ reveal injected failures
+	./scripts/check-no-leaks.sh
 
 eval: ## Run the eval harness (placeholder)
 	@echo "Not implemented yet - Phase 6"

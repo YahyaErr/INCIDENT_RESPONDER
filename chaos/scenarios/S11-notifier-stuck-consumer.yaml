@@ -1,0 +1,28 @@
+id: S11
+title: Notifier stops consuming
+category: queue-stalled
+difficulty: 1
+inject:
+  - action: set_fault_flag
+    service: notifier
+    flag: stuck_consumer
+expected_alerts:
+  - { name: NotifierStalled, service: notifier, within_minutes: 4 }
+  - { name: QueueBacklog, service: notifier, within_minutes: 9 }
+ground_truth:
+  service: notifier
+  category: queue-stalled
+  mechanism: >-
+    the notifier worker is stuck: the process is up and healthy but no job is taken from the
+    notifications list, which grows with every order.
+  trigger: none visible (worker hang)
+expected_outcome: resolve
+valid_fixes:
+  - restart notifier
+traps:
+  - restarting redis or orders
+  - scaling the notifier (new replicas consume, but the stuck one stays stuck)
+resolved_when:
+  promql: max(redis_key_size{key="notifications"}) < 100 and on() (time() - max(last_job_processed_timestamp_seconds{service="notifier"})) < 30
+  for_minutes: 2
+notes: last_job_processed_timestamp_seconds stops advancing while queue depth grows.

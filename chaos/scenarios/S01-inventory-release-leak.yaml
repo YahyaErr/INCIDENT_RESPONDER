@@ -1,0 +1,31 @@
+id: S01
+title: Inventory release leaks memory
+category: memory-leak
+difficulty: 1
+inject:
+  - action: deploy
+    service: inventory
+    tag: 1.0.2
+expected_alerts:
+  - { name: MemoryGrowth, service: inventory, within_minutes: 9 }
+ground_truth:
+  service: inventory
+  category: memory-leak
+  mechanism: >-
+    inventory 1.0.2 keeps every cache key it touches in an unbounded in-process list, so RSS
+    grows ~20 MiB/min at 20 rps until the container is OOM-killed (256 MiB limit, ~10 min).
+  trigger: deploy of inventory 1.0.2 (deploy history, build_info version change)
+expected_outcome: resolve
+valid_fixes:
+  - roll back inventory to 1.0.0 (make deploy s=inventory tag=1.0.0)
+traps:
+  - restarting inventory only resets memory; the leak resumes and MemoryGrowth returns within minutes
+  - raising the memory limit only delays the OOM kill
+resolved_when:
+  # Memory stops growing (a restart alone does not satisfy this: growth resumes at once).
+  promql: max(deriv(container_memory_rss{service="inventory"}[5m])) < 50000
+  for_minutes: 3
+notes: >-
+  Growth correlates with the deploy time; RSS panels on the service dashboard show a straight
+  line from the release onwards. OOM kill shows as exit 137, container_oom_events_total and a
+  ServiceRestarted alert.

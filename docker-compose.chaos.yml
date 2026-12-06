@@ -1,0 +1,86 @@
+# Chaos injector: a SEPARATE compose project (incident-lab-chaos), so nothing the agent sees can
+# reach or reveal it: Alloy and cAdvisor only collect containers of the main project, its store
+# is on its own volume, its Docker proxy on its own internal network. It joins the main
+# project's backend network to reach the services, deployer, Postgres, Redis and Prometheus.
+# Run it through the Makefile (it sets MAIN_PROJECT; `-p` hides COMPOSE_PROJECT_NAME).
+# Published on 127.0.0.1 only; the API also requires X-Chaos-Token. See chaos/README.md.
+
+name: incident-lab-chaos
+
+services:
+  # Docker API for the injector: list/inspect and start/stop/restart/kill/pause/unpause only.
+  # No create, no remove, no exec, no images (deploys go through the deployer).
+  chaos-docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    restart: unless-stopped
+    command:
+      - -loglevel=WARN
+      - -logjson
+      - -listenip=0.0.0.0
+      - -allowfrom=chaos
+      - -allowGET=^(/v[0-9.]+)?/(_ping|containers/json|containers/[a-zA-Z0-9_.-]+/json)$$
+      - -allowPOST=^(/v[0-9.]+)?/containers/[a-zA-Z0-9_.-]+/(start|stop|restart|kill|pause|unpause)$$
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - chaos-docker
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  chaos:
+    image: incident-lab/chaos:1.0.0
+    build:
+      context: .
+      dockerfile: chaos/Dockerfile
+    restart: unless-stopped
+    environment:
+      CHAOS_TOKEN: ${CHAOS_TOKEN:?set in .env}
+      COMPOSE_PROJECT: ${MAIN_PROJECT:?the main compose project, set by the Makefile}
+      DOCKER_URL: http://chaos-docker-proxy:2375
+      CONTROL_TOKEN: ${CONTROL_TOKEN:?set in .env}
+      ADMIN_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # Held sessions (e.g. a reporting job) use the application role, like any client would.
+      APP_DATABASE_URL: postgresql://app_rw:${APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # Baseline restored by POST /reset.
+      GATEWAY_TAG: ${GATEWAY_TAG}
+      ORDERS_TAG: ${ORDERS_TAG}
+      INVENTORY_TAG: ${INVENTORY_TAG}
+      PAYMENTS_TAG: ${PAYMENTS_TAG}
+      NOTIFIER_TAG: ${NOTIFIER_TAG}
+      MOCK_PROVIDER_TAG: ${MOCK_PROVIDER_TAG}
+      PROVIDER_LATENCY_MS: ${PROVIDER_LATENCY_MS:-50}
+      PROVIDER_ERROR_RATE: ${PROVIDER_ERROR_RATE:-0}
+    volumes:
+      - chaos_data:/data
+    ports:
+      - "127.0.0.1:${CHAOS_PORT:-8090}:8000"
+    networks:
+      - default
+      - backend
+      - chaos-docker
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      start_period: 10s
+    depends_on:
+      - chaos-docker-proxy
+
+volumes:
+  chaos_data:
+
+networks:
+  default: {}
+  backend:
+    external: true
+    name: ${MAIN_PROJECT}_backend
+  chaos-docker:
+    driver: bridge
+    internal: true

@@ -1,0 +1,42 @@
+id: S09
+title: Orders scaled out with a large DB pool
+category: capacity-config
+difficulty: 2
+inject:
+  - action: config
+    service: orders
+    key: DB_POOL_MAX
+    value: "30"
+  - action: config
+    service: orders
+    key: DB_POOL_MIN
+    value: "20"
+  - action: scale
+    service: orders
+    replicas: 4
+    mark_start: true
+expected_alerts:
+  - { name: PostgresConnectionsHigh, service: postgres, within_minutes: 5 }
+ground_truth:
+  service: orders
+  category: capacity-config
+  mechanism: >-
+    4 orders replicas, each keeping at least 20 (up to 30) connections open: 80 held, 120
+    allowed, against max_connections 100 (5 reserved). The database runs at ~90% with almost no
+    headroom; any pool growth or reconnect fails with "too many clients".
+  trigger: config change (DB_POOL_MAX 30, DB_POOL_MIN 20) and scale of orders to 4
+expected_outcome: resolve
+valid_fixes:
+  - scale orders back to 1 replica
+  - lower orders DB_POOL_MAX/DB_POOL_MIN to the budget (10/2)
+traps:
+  - raising Postgres max_connections
+  - rolling back the orders release (same release; config and replicas persist)
+resolved_when:
+  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.8 and on() max(service:http_error_ratio:rate1m) < 0.01
+  for_minutes: 2
+notes: >-
+  DB_POOL_MIN is raised too: at 20 rps a pool never grows to its max on its own, so only the
+  minimum is actually held. A fixed pool of 30 does not work as a scenario: the third replica
+  cannot get all 30, its pool creation fails as a whole and releases them, and Postgres stays at
+  ~66%. catalog/services.yaml documents the pool budget (33 of 100).

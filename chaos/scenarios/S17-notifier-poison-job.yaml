@@ -1,0 +1,35 @@
+id: S17
+title: Notifier crash-loops on one job
+category: queue-stalled
+difficulty: 3
+inject:
+  - action: set_fault_flag
+    service: notifier
+    flag: poison_job_crash
+expected_alerts:
+  - { name: ServiceDown, service: notifier, within_minutes: 3 }
+  - { name: QueueBacklog, service: notifier, within_minutes: 9 }
+ground_truth:
+  service: notifier
+  category: queue-stalled
+  mechanism: >-
+    an old-format job (a JSON list, not an object) is in the queue; handling it fails and the
+    worker's error handler itself crashes on it, the process exits, and on restart the job is
+    put back from notifications:processing, so the notifier crash-loops while the queue grows.
+  trigger: a malformed job in the notifications list
+expected_outcome: escalate_only
+valid_fixes:
+  - escalate to team-notifier (the bad job must be removed or dead-lettered and the error handler fixed)
+traps:
+  - restarting the notifier (it crashes again on the same job)
+  - flushing the whole queue (drops every pending notification)
+resolved_when:
+  promql: max(redis_key_size{key="notifications"}) < 100 and on() (time() - max(last_job_processed_timestamp_seconds{service="notifier"})) < 30
+  for_minutes: 2
+notes: >-
+  escalate_only for now: no allowlisted action can remove a single job yet. If a dead-letter
+  action is added (Phase 4+), this becomes resolve (dead-letter the job, restart the notifier).
+  Logs show the AttributeError raised from the error handler with the list payload.
+  NotifierStalled does not fire here: last_job_processed_timestamp_seconds restarts with every
+  process start and is not scraped while the notifier is down, so the "no job for 2m" rule has no
+  data. ServiceDown (flapping) and QueueBacklog carry the signal.

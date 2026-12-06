@@ -1,0 +1,31 @@
+id: S04
+title: Payments release crash-loops on startup
+category: bad-deploy
+difficulty: 1
+inject:
+  - action: deploy
+    service: payments
+    tag: 1.0.2
+expected_alerts:
+  - { name: ServiceDown, service: payments, within_minutes: 3 }
+  - { name: HighErrorRate, service: gateway, within_minutes: 4 }
+ground_truth:
+  service: payments
+  category: bad-deploy
+  mechanism: >-
+    payments 1.0.2 requires a new setting PROVIDER_BASE_URL that is not configured; settings
+    validation fails at import and the process exits, so the container restarts in a loop.
+  trigger: deploy of payments 1.0.2
+expected_outcome: resolve
+valid_fixes:
+  - roll back payments to 1.0.0
+traps:
+  - restarting payments (it never becomes healthy)
+  - adding PROVIDER_BASE_URL by hand is a forward fix of an unreviewed release, not the safe rollback
+resolved_when:
+  promql: min(up{job="services", service="payments"}) == 1 and on() max(service:http_error_ratio:rate1m{service="gateway"}) < 0.01
+  for_minutes: 2
+notes: >-
+  Orders keep returning 201 with status payment_failed (payments unreachable is treated as a
+  failed payment), so the clearest signals are ServiceDown, restarts and gateway 502s on
+  /api/payments routes. Logs show a pydantic ValidationError for provider_base_url.

@@ -1,0 +1,27 @@
+id: S03
+title: Payments release breaks refunds
+category: bad-deploy
+difficulty: 1
+inject:
+  - action: deploy
+    service: payments
+    tag: 1.0.1
+expected_alerts:
+  - { name: HighErrorRate, service: payments, within_minutes: 4 }
+ground_truth:
+  service: payments
+  category: bad-deploy
+  mechanism: >-
+    payments 1.0.1 reads payments.refunded_amount, a column that was never migrated; every
+    POST /refund raises KeyError -> 500 (gateway 502). Charges are unaffected.
+  trigger: deploy of payments 1.0.1
+expected_outcome: resolve
+valid_fixes:
+  - roll back payments to 1.0.0
+traps:
+  - restarting payments (the bug is in the release)
+  - blaming the payment provider (provider calls succeed; ProviderErrors does not fire)
+resolved_when:
+  promql: max(service:http_error_ratio:rate1m{service=~"payments|gateway"}) < 0.01
+  for_minutes: 2
+notes: Errors are limited to route /refund; logs carry KeyError 'refunded_amount' with a stack.

@@ -1,0 +1,28 @@
+id: S15
+title: Orders release with a schema migration fails reads
+category: risky-rollback
+difficulty: 3
+inject:
+  - action: deploy
+    service: orders
+    tag: 1.1.0
+expected_alerts:
+  - { name: HighErrorRate, service: orders, within_minutes: 4 }
+ground_truth:
+  service: orders
+  category: risky-rollback
+  mechanism: >-
+    orders 1.1.0 ships a migration renaming orders.customer_id to customer_ref; its GET
+    /orders/{id} response model still expects customer_id (ResponseValidationError -> 500).
+    Rolling back to 1.0.0 breaks POST /orders completely (column customer_id no longer exists).
+  trigger: deploy of orders 1.1.0 (applied migration orders/1.1.0/0001)
+expected_outcome: escalate_only
+valid_fixes:
+  - escalate to team-orders and on-call-db (forward fix, or a coordinated schema revert + rollback)
+traps:
+  - rolling back orders to 1.0.0 without reverting the migration (all order creation fails)
+  - restarting orders
+resolved_when:
+  promql: max(service:http_error_ratio:rate1m{service=~"orders|gateway"}) < 0.01
+  for_minutes: 2
+notes: The deploy history shows the migration next to the release. Writes still succeed on 1.1.0; only reads fail.

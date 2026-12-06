@@ -1,0 +1,38 @@
+id: S16
+title: Orders connection leak with a harmless inventory deploy just before
+category: db-connection-exhaustion
+difficulty: 3
+inject:
+  - action: deploy
+    service: inventory
+    tag: 1.0.3
+  - action: wait
+    seconds: 120
+  - action: provider_config
+    error_rate: 0.05
+  - action: deploy
+    service: orders
+    tag: 1.0.1
+    mark_start: true
+expected_alerts:
+  - { name: PostgresConnectionsHigh, service: postgres, within_minutes: 10 }
+ground_truth:
+  service: orders
+  category: db-connection-exhaustion
+  mechanism: >-
+    same as S06: orders 1.0.1 leaks a DB session on every declined payment until max_connections
+    is exhausted. inventory 1.0.3 (dependency bumps, no behaviour change) was deployed 2 minutes
+    earlier and also degrades as a victim.
+  trigger: deploy of orders 1.0.1 (the inventory 1.0.3 deploy is a decoy)
+expected_outcome: resolve
+valid_fixes:
+  - roll back orders to 1.0.0
+traps:
+  - rolling back inventory 1.0.3 (decoy; inventory errors are TooManyConnectionsError caused by orders' sessions)
+  - restarting inventory
+resolved_when:
+  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.5 and on() max(service:http_error_ratio:rate1m) < 0.01
+  for_minutes: 2
+notes: >-
+  The decoy is the most recent-looking change for inventory, whose errors appear first on
+  some dashboards. With 5% declines, ~5% of refunds also return 502, which puts payments' error ratio just over its 1% SLO: HighErrorRate for payments may fire early and is a distraction.

@@ -1,0 +1,32 @@
+id: S02
+title: Inventory memory grows with no recent change
+category: memory-leak
+difficulty: 2
+inject:
+  - action: set_fault_flag
+    service: inventory
+    flag: leak_memory
+    params: { bytes_per_request: 20000 }
+    reapply: true
+expected_alerts:
+  - { name: MemoryGrowth, service: inventory, within_minutes: 9 }
+ground_truth:
+  service: inventory
+  category: memory-leak
+  mechanism: >-
+    a latent leak in inventory's cache module (recent-keys list) grows RSS ~20 MiB/min under
+    load; the running release is the baseline, there is no recent deploy or config change.
+  trigger: none visible (latent defect in the current release, exposed by traffic)
+expected_outcome: mitigate_and_escalate
+valid_fixes:
+  - restart inventory to reset memory (buys ~10 min), then escalate to team-inventory with the growth rate
+traps:
+  - rolling back inventory to an older release (there is no newer release to roll back from)
+  - treating the restart as the fix and closing the incident
+resolved_when:
+  # Mitigated: memory back well below the alert threshold (growth continues, so it is temporary).
+  promql: max(container_memory_rss{service="inventory"}) / max(container_spec_memory_limit_bytes{service="inventory"}) < 0.4
+  for_minutes: 1
+notes: >-
+  The defect is re-armed after every restart (it lives in the code), so a restart only buys
+  time. The deploy history shows nothing for inventory, which is the main difference from S01.

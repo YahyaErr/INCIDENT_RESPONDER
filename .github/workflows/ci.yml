@@ -41,6 +41,14 @@ jobs:
       - run: docker compose -f docker-compose.yml config -q
       - run: docker compose -f docker-compose.yml -f docker-compose.observability.yml config -q
       - run: docker compose -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.tooling.yml config -q
+      - run: MAIN_PROJECT=incident-responder docker compose --env-file .env -p incident-lab-chaos -f docker-compose.chaos.yml config -q
+
+  scenarios:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run --package chaos python -m chaos.validate
 
   promtool:
     runs-on: ubuntu-latest

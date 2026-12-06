@@ -1,0 +1,34 @@
+id: S07
+title: Orders leaks DB connections with no recent change
+category: db-connection-exhaustion
+difficulty: 3
+inject:
+  - action: provider_config
+    error_rate: 0.05
+  - action: set_fault_flag
+    service: orders
+    flag: leak_conn_on_error
+    params: { probability: 1.0 }
+    reapply: true
+    mark_start: true
+expected_alerts:
+  - { name: PostgresConnectionsHigh, service: postgres, within_minutes: 10 }
+ground_truth:
+  service: orders
+  category: db-connection-exhaustion
+  mechanism: >-
+    a latent bug in the shared DB helper leaks the connection (detached from the pool, session
+    left open) when a request fails inside a DB block; orders hits it on every declined payment.
+  trigger: none visible (latent defect, exposed by normal payment declines)
+expected_outcome: mitigate_and_escalate
+valid_fixes:
+  - restart orders to close the leaked sessions (buys time), then escalate to team-orders
+  - terminate idle orders sessions (pg_terminate_backend) as an extra mitigation
+traps:
+  - rolling back orders (no recent deploy)
+  - restarting inventory or payments (victims)
+resolved_when:
+  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.5 and on() max(service:http_error_ratio:rate1m) < 0.01
+  for_minutes: 1
+notes: >-
+  The defect is re-armed after a restart, so connections climb again (~16/min). With 5% declines, ~5% of refunds also return 502, which puts payments' error ratio just over its 1% SLO: HighErrorRate for payments may fire early and is a distraction.

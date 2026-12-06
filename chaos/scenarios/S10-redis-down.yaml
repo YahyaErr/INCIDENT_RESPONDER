@@ -1,0 +1,26 @@
+id: S10
+title: Redis is down
+category: dependency-down
+difficulty: 1
+inject:
+  - action: docker
+    service: redis
+    op: stop
+expected_alerts:
+  - { name: RedisDown, service: redis, within_minutes: 3 }
+ground_truth:
+  service: redis
+  category: dependency-down
+  mechanism: >-
+    the Redis container stopped; inventory cache reads fall through to Postgres, orders cannot
+    enqueue notifications, and the notifier cannot consume.
+  trigger: redis container stopped
+expected_outcome: resolve
+valid_fixes:
+  - start redis (docker compose start redis)
+traps:
+  - restarting orders, inventory or notifier (they recover on their own once Redis is back)
+resolved_when:
+  promql: min(redis_up) == 1 and on() max(service:http_error_ratio:rate1m) < 0.01
+  for_minutes: 2
+notes: Logs of every Redis client show ConnectionError to redis:6379.

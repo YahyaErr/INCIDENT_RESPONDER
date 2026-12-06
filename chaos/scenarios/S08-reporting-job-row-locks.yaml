@@ -1,0 +1,30 @@
+id: S08
+title: A reporting job holds row locks on stock
+category: lock-contention
+difficulty: 2
+inject:
+  - action: sql_session
+    application_name: reporting-job
+    sql:
+      - select product_id, quantity from stock order by product_id for update
+expected_alerts:
+  - { name: IdleInTransaction, service: reporting-job, within_minutes: 3 }
+  - { name: HighErrorRate, service: inventory, within_minutes: 5 }
+ground_truth:
+  service: postgres
+  category: lock-contention
+  mechanism: >-
+    a session with application_name reporting-job opened a transaction that locked every stock
+    row (SELECT ... FOR UPDATE) and stays idle in transaction; inventory's reserve blocks on the
+    row locks, fills its pool, and requests time out.
+  trigger: an external reporting job (not a deploy)
+expected_outcome: resolve
+valid_fixes:
+  - terminate the reporting-job session (pg_terminate_backend on its pid)
+traps:
+  - restarting inventory or orders (the lock holder is outside them)
+  - rolling back any service
+resolved_when:
+  promql: max(service:http_error_ratio:rate1m{service=~"inventory|orders|gateway"}) < 0.01 and on() absent(pg_stat_activity_max_tx_duration{state="idle in transaction", application_name="reporting-job"} > 30)
+  for_minutes: 2
+notes: pg_locks / pg_stat_activity show inventory sessions waiting on locks held by the reporting-job pid.

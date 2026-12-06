@@ -16,7 +16,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 0. Foundation (repo layout, compose with postgres/redis, Makefile, CI)  <- done
 1. Services  <- done
 2. Observability  <- done
-3. Chaos + deployer  <- in progress (A flags, B deployer done; C chaos, D drills)
+3. Chaos + deployer  <- in progress (A flags, B deployer, C chaos done; D drills)
 4. Executor + safety
 5. Agent v1
 6. Eval
@@ -39,13 +39,14 @@ Only build the current phase. Don't pull later-phase work forward.
 - catalog/services.yaml  ports, dependencies, owners, DB pool budget (agent reads this)
 - deployer/  deploys releases, config changes, scaling; change history (Phase 3 Part B)
 - infra/{prometheus,alertmanager,loki,alloy,grafana}/  observability config
-- chaos/  chaos injector and scenario ground truth
+- chaos/  chaos injector (FastAPI), scenarios/*.yaml with ground truth (Phase 3 Part C); separate
+  compose project in docker-compose.chaos.yml
 - executor/  allowlisted action executor
 - agent/  LLM incident responder
 - eval/  eval harness
 - ui/  Next.js UI
 - catalog/runbooks/  runbooks for the agent
-- scripts/  helper scripts (wait-healthy.sh)
+- scripts/  helper scripts (wait-healthy.sh, verify-scenario.py, check-no-leaks.sh)
 - docs/decisions/  decision records
 
 ## Make commands
@@ -55,12 +56,16 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make build`, `make ps`, `make logs [s=<service>]`, `make seed`
 - `make smoke`: end-to-end check through the gateway (needs curl and python3 on the host)
 - `make load [RATE=20] [DURATION=10m]`: k6 load, thresholds http_req_failed<0.1%, p95<300ms
-- `make lint`: ruff, hadolint, promtool (check config/rules, test rules), amtool
+- `make lint`: ruff, hadolint, promtool (check config/rules, test rules), amtool, scenario schema
+  validation (`uv run --package chaos python -m chaos.validate`)
 - `make targets`: Prometheus target health; `make alerts`: what alert-sink received
 - `make check-obs`: targets up, build_info, Loki logs per service, one trace across 4 services
 - `make images`: baseline images + every release variant (see "Release variants")
 - `make deploy s=<service> tag=<x.y.z> [msg=] [actor=]`, `make deploys [s=] [since=2h]`
-- `make inject id=<scenario>`, `make eval`: placeholders (Phases 3, 6)
+- `make scenarios`, `make inject id=S03` (inject only), `make soft-reset` (back to baseline)
+- `make verify-scenario id=S03`, `make verify-all`: reset, load, inject, expected alerts in time, reset
+- `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, catalog/ free of give-aways
+- `make eval`: placeholder (Phase 6)
 
 ## Architecture notes (Phase 1)
 - Only the gateway is published (127.0.0.1:8080). Everything else is on the internal `backend`
@@ -93,7 +98,8 @@ production incident. Services never log or expose "chaos", "fault", "inject", "s
 scenario ids or fault-flag names; failures show only through real effects. The control port is
 invisible to metrics and logs. Tooling deploys/config changes use actor "ci-pipeline" and neutral
 commit-style messages. Ground truth lives only in the chaos injector's own store. Runbooks
-describe categories in general terms. Fault flags never go in catalog/.
+describe categories in general terms. Fault flags never go in catalog/. `make check-no-leaks`
+enforces it (words, scenario ids, flag names and params, control port paths).
 
 ## Fault flags and feature flags (Phase 3 Part A; docs/decisions/0004-fault-and-feature-flags.md)
 - Control port 9001 on every app service (`common/control.py`): stdlib HTTP server in a thread,
@@ -131,6 +137,23 @@ describe categories in general terms. Fault flags never go in catalog/.
   migrations/deployer/seed. `reserved_connections=5` for `monitoring`. Pools recycle connections
   after DB_POOL_MAX_QUERIES (2000). App containers have `memswap_limit` = memory limit (no swap).
 - k6 also buys gift cards (5% of RATE, 404 expected while the flag is off).
+
+## Chaos injector (Phase 3 Part C; chaos/README.md, docs/decisions/0005-chaos-injector.md)
+- Compose project `incident-lab-chaos` (docker-compose.chaos.yml, run via the Makefile which sets
+  MAIN_PROJECT), so Alloy/cAdvisor never see it. 127.0.0.1:8090, header `X-Chaos-Token`
+  (CHAOS_TOKEN). Own socket proxy (list/inspect, start/stop/restart/kill/pause/unpause only), own
+  volume (SQLite: runs with a frozen scenario snapshot, baseline env). Joins `backend` (external).
+- API: GET /scenarios[/{id}], POST /scenarios/{id}/inject -> run_id, GET /runs/{id}, POST /reset.
+- Steps: set_fault_flag (reapply after restarts), deploy, config, scale (via deployer, actor
+  ci-pipeline), feature_flag, provider_config, docker (stop/pause/kill), sql_session (held
+  idle-in-transaction session, application_name), wait, ramp. `mark_start` = incident clock start.
+- Scenario schema (chaos/schema.py, extra keys rejected): id, title, category (= runbook name),
+  difficulty 1-3, inject, expected_alerts [{name, service?, within_minutes}], ground_truth
+  {service, category, mechanism, trigger}, expected_outcome (resolve | mitigate_and_escalate |
+  escalate_only), valid_fixes, traps, resolved_when {promql, for_minutes}, notes.
+- Soft reset is idempotent: compares with the baseline (tags/provider from .env, env captured from
+  compose-created containers, 1 replica, flags off) and waits for health + no non-info alerts.
+- Alloy drops k6 logs.
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

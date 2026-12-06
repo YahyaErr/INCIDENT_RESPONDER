@@ -1,0 +1,34 @@
+id: S14
+title: Turning on a feature breaks a new endpoint
+category: feature-regression
+difficulty: 2
+inject:
+  # Set the scene: the release went out earlier with the feature off (healthy).
+  - action: deploy
+    service: payments
+    tag: 1.1.0
+  - action: wait
+    seconds: 90
+  - action: feature_flag
+    flag: gift_cards_enabled
+    enabled: true
+    mark_start: true
+expected_alerts:
+  - { name: HighErrorRate, service: payments, within_minutes: 4 }
+ground_truth:
+  service: payments
+  category: feature-regression
+  mechanism: >-
+    with gift_cards_enabled on, POST /gift-cards multiplies a Decimal by a float -> TypeError ->
+    500; the endpoint returned 404 while the flag was off.
+  trigger: feature flag gift_cards_enabled turned on
+expected_outcome: resolve
+valid_fixes:
+  - turn gift_cards_enabled off
+traps:
+  - rolling back payments to 1.0.0 also stops the errors but reverts a release that was healthy for minutes; the flag change is the trigger
+  - restarting payments
+resolved_when:
+  promql: max(service:http_error_ratio:rate1m{service=~"payments|gateway"}) < 0.01
+  for_minutes: 2
+notes: The deploy history lists the flag change (feature_flag kind) after the release; errors start at the flag change, not at the deploy.

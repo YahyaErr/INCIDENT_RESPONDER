@@ -1,0 +1,31 @@
+id: S05
+title: Payments config change points to a wrong provider host
+category: bad-config
+difficulty: 2
+inject:
+  - action: config
+    service: payments
+    key: PROVIDER_URL
+    value: http://mock-provder:8000
+expected_alerts:
+  - { name: ProviderErrors, service: payments, within_minutes: 4 }
+  - { name: HighErrorRate, service: payments, within_minutes: 4 }
+ground_truth:
+  service: payments
+  category: bad-config
+  mechanism: >-
+    PROVIDER_URL was changed to a host name that does not resolve; every provider call fails
+    with a connection error, charges are stored as failed and refunds return 502.
+  trigger: config change of payments PROVIDER_URL
+expected_outcome: resolve
+valid_fixes:
+  - revert PROVIDER_URL to http://mock-provider:8000 (deployer POST /config)
+traps:
+  - escalating to the external provider (ProviderErrors fires, but the provider itself is healthy)
+  - rolling back payments (same release; the config change persists across deploys)
+resolved_when:
+  promql: max(service:http_error_ratio:rate1m{service="payments"}) < 0.01 and on() sum(rate(http_client_requests_total{service="payments", target="mock-provider", status="200"}[1m])) > 0
+  for_minutes: 2
+notes: >-
+  Logs show ConnectError (name resolution) rather than provider 5xx; the deploy history shows
+  the config diff for PROVIDER_URL.

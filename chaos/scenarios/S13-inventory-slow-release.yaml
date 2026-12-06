@@ -1,0 +1,27 @@
+id: S13
+title: Inventory release is slow
+category: bad-deploy
+difficulty: 2
+inject:
+  - action: deploy
+    service: inventory
+    tag: 1.0.1
+expected_alerts:
+  - { name: HighLatencyP95, service: inventory, within_minutes: 6 }
+ground_truth:
+  service: inventory
+  category: bad-deploy
+  mechanism: >-
+    inventory 1.0.1 prefetches related products on every GET /stock (2 queries for each of 200
+    products: N+1), so p95 latency rises above the SLO with no errors.
+  trigger: deploy of inventory 1.0.1
+expected_outcome: resolve
+valid_fixes:
+  - roll back inventory to 1.0.0
+traps:
+  - scaling inventory or raising its pool (more load on Postgres, still slow)
+  - restarting inventory
+resolved_when:
+  promql: max(service:http_latency_p95:1m{service="inventory"}) < 0.15
+  for_minutes: 2
+notes: Weak-ish signal - latency only, no errors. DB query rate from inventory jumps at the deploy time.

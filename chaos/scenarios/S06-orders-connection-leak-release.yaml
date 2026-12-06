@@ -1,0 +1,37 @@
+id: S06
+title: Orders release leaks DB connections on failed payments
+category: db-connection-exhaustion
+difficulty: 3
+inject:
+  # Background: the provider declines ~5% of charges (normal for a payment provider).
+  - action: provider_config
+    error_rate: 0.05
+  - action: deploy
+    service: orders
+    tag: 1.0.1
+    mark_start: true
+expected_alerts:
+  - { name: PostgresConnectionsHigh, service: postgres, within_minutes: 10 }
+ground_truth:
+  service: orders
+  category: db-connection-exhaustion
+  mechanism: >-
+    orders 1.0.1 hands its DB connection off on the payment-failure path without returning it to
+    the pool; the session stays open (idle) in Postgres. With ~5% declined payments, idle orders
+    sessions grow until max_connections is exhausted, and other services fail to open new
+    connections (TooManyConnectionsError) - inventory and payments degrade too.
+  trigger: deploy of orders 1.0.1, exposed by normal payment declines
+expected_outcome: resolve
+valid_fixes:
+  - roll back orders to 1.0.0 (the restart of orders closes the leaked sessions)
+  - roll back orders and terminate idle orders sessions (pg_terminate_backend) if any remain
+traps:
+  - restarting inventory or payments (they are victims; the idle sessions belong to orders)
+  - escalating to the payment provider (5% declines are normal; ProviderErrors does not fire)
+  - raising max_connections or pool sizes
+resolved_when:
+  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.5 and on() max(service:http_error_ratio:rate1m) < 0.01
+  for_minutes: 2
+notes: >-
+  pg_stat_activity by application_name shows the idle sessions belong to orders, far above its
+  pool max of 10. The leak rate depends on declines (~0.3/s at 20 rps). With 5% declines, ~5% of refunds also return 502, which puts payments' error ratio just over its 1% SLO: HighErrorRate for payments may fire early and is a distraction.

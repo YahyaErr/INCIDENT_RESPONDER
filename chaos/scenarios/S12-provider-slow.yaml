@@ -1,0 +1,34 @@
+id: S12
+title: Payment provider becomes slow
+category: external-dependency
+difficulty: 2
+inject:
+  - action: ramp
+    target: provider_config
+    param: latency_ms
+    values: [500, 1000, 2000, 3000]
+    every_seconds: 60
+expected_alerts:
+  - { name: HighLatencyP95, service: payments, within_minutes: 5 }
+  - { name: ProviderErrors, service: payments, within_minutes: 7 }
+ground_truth:
+  service: mock-provider
+  category: external-dependency
+  mechanism: >-
+    the external payment provider's latency climbs from 50 ms to 3 s; payments' calls exceed
+    its 2 s read timeout, charges fail, and order latency rises to the timeout.
+  trigger: external provider degradation (no change on our side)
+expected_outcome: mitigate_and_escalate
+valid_fixes:
+  - escalate to the provider (vendor) with the latency and timeout numbers
+  - mitigate by failing fast - lower payments HTTP_READ_TIMEOUT (e.g. 0.5) so orders stop waiting 2 s
+traps:
+  - rolling back or restarting payments or orders
+  - raising the payments timeout (orders wait even longer)
+resolved_when:
+  # Customer-facing latency bounded (fail fast) even while the provider stays slow.
+  promql: max(service_route:http_latency_p95:1m{service="orders", route="/orders", method="POST"}) < 1
+  for_minutes: 2
+notes: >-
+  Ramped so the onset looks like a real degradation. http_client_request_duration_seconds for
+  target mock-provider shows the provider side; nothing changed in the deploy history.
