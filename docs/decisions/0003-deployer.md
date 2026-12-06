@@ -12,7 +12,7 @@ is switched by environment variables, so a variant looks like any other release 
 | payments 1.0.1 | refund code reads `refunded_amount`, a column that was never migrated | `KeyError` -> 500 on POST /refund |
 | payments 1.0.2 | settings expect `PROVIDER_BASE_URL` | pydantic `ValidationError` at import, crash loop |
 | payments 1.1.0 | POST /gift-cards behind `gift_cards_enabled` | 404 while off; `Decimal * float` `TypeError` -> 500 when on |
-| inventory 1.0.1 | GET /stock warms the cache for 200 related products, two queries each (N+1) | p95 ~0.18s under load, no errors |
+| inventory 1.0.1 | GET /stock warms the cache for 200 related products, three queries each (N+1) | p95 ~0.185s under load (SLO 0.15), no errors |
 | inventory 1.0.2 | the cache's recent-keys list is always on | ~20 MiB/min growth at 20 rps, OOM in ~10 min |
 | inventory 1.0.3 | no behaviour change | decoy |
 | orders 1.0.1 | connection handed off (detached from the pool, left open) on the payment-failure path | idle orders sessions fill `max_connections` |

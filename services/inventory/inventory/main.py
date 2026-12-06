@@ -74,7 +74,8 @@ async def prefetch_related(product_id: int) -> None:
                 "select quantity from stock where product_id = $1", row["id"]
             )
             price = await conn.fetchval("select price from products where id = $1", row["id"])
-            if price is not None:
+            name = await conn.fetchval("select name from products where id = $1", row["id"])
+            if price is not None and name:
                 await cache.put(app.state.redis, row["id"], quantity, settings.cache_ttl_seconds)
 
 
