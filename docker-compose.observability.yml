@@ -26,7 +26,8 @@ services:
       - prometheus_data:/prometheus
     ports:
       - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
-    networks: [backend, obs, edge-obs]
+    # exec-metrics: scrapes the executor (docker-compose.responder.yml).
+    networks: [backend, obs, edge-obs, exec-metrics]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
       interval: 5s

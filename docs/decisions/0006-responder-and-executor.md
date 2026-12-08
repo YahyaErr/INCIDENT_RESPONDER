@@ -111,3 +111,88 @@ needs, used through compose `env_file:`. On the first run it carried over the va
 ### Files
 `docker-compose.responder.yml` holds the responder side (read-gateway, inspector; Parts C-E add
 the executor, its socket proxy and the responder). The Makefile, CI and verify-scenario pass it.
+
+## Part C: action executor
+
+### Shape
+- `executor/` (FastAPI on `common.create_app`), port 8092, one process and one replica, so the
+  per-target locks can live in memory. It is published on 127.0.0.1:8092 through its own
+  `edge-executor` network, for debugging and for `make approve`'s dry run on the host only.
+- Networks:
+  - `responder`: its clients.
+  - `control`: the deployer.
+  - `exec-docker`: its socket proxy.
+  - `executor-db`: Postgres, as `responder_signal` and `flag_writer`.
+  - `exec-metrics`: shared only with Prometheus, so the executor is not put on `obs`.
+- The gate order follows the spec exactly (see `executor/README.md`). Every attempt writes an
+  audit row: a dry run, a 401 or a 404 just as much as an executed action.
+
+### Decisions
+- **The jti is used up at step 3, before policy.** A token later refused at steps 4–6 cannot be
+  reused; the approver signs again. This is the spec's order, and it means a refused token never
+  becomes "half spent".
+- **Dry runs** run steps 4–6, but only test the lock instead of taking it. A responder's dry run
+  can therefore never make a human-approved real call fail with 423, which would burn its token.
+- **Rate limits** count `executed` and `failed` rows only: refusals and dry runs are not changes.
+  - Limits are per target (service, or flag for `toggle_flag`). `pg_terminate` is limited per
+    action, and there is a global cap of 10 per 10 minutes.
+  - A third restart of one service within 30 minutes returns 429.
+- **Lock keys:** the service name. `pg_terminate` uses the application name (which equals the
+  service name) and `toggle_flag` uses the flag's owner service, so "roll back orders" and
+  "terminate orders sessions" cannot overlap.
+- **Rollback** only goes to an older tag. The tag must exist locally and appear in a succeeded
+  deploy (as from or to), and `/migrations` between the two tags must be empty. Otherwise 409
+  "requires escalation".
+- **Pool budget:** `postgres.pool_budget: 80` in `catalog/services.yaml`
+  (100 − 5 reserved − 3 superuser − 12 headroom).
+  - `scale`, and `set_config` of `DB_POOL_MAX`, must keep the sum of replicas × the live
+    `DB_POOL_MAX` (read from container env) within the budget.
+  - A change that lowers the total is always allowed: it is the way back under budget.
+  - `DB_POOL_MIN` ≤ `DB_POOL_MAX` is checked live too: lowering 30/20 to 10/2 needs
+    `DB_POOL_MIN` first, because asyncpg refuses min > max.
+- **`pg_terminate`:**
+  - Only role `app_rw` may be terminated (allowlist).
+  - Superusers, non-client backends, `monitoring`, `flag_writer`, `postgres`, `responder_*`, and
+    application names `executor`, `inspector`, `postgres_exporter` and `responder*` are always
+    protected (denylist on top).
+  - pid mode accepts `expected_backend_start` to the second, the inspector's precision.
+  - The terminate statement re-matches pid, `backend_start` and application name, so a reused
+    pid is never hit. `pg_terminate_backend(pid, 5000)` waits for the backend to exit.
+- **socket-proxy-exec:**
+  - wollomatic/socket-proxy 1.14.0, the same image as the deployer's proxy, with
+    `-allowfrom=executor`.
+  - Container names are part of the regex (`<project>-(gateway|orders|inventory|payments|notifier|redis)-<n>`),
+    so even a gate bug could not restart Postgres, the deployer or the executor.
+  - The executor therefore addresses containers by name, never by ID.
+  - wollomatic was chosen over tecnativa/linuxserver because those only switch whole API
+    sections on or off (`CONTAINERS=1`, `POST=1`), which would allow create and delete too.
+- **Audit:**
+  - `hash = sha256(prev_hash + canonical(row without prev_hash and hash))`, with `id` included.
+  - Triggers RAISE on UPDATE and DELETE.
+  - A partial unique index on `jti` where `decision = 'approved'` makes "check and use up" a
+    single `BEGIN IMMEDIATE` transaction.
+  - Each row is also one JSON line on stdout (with its hash). Loki's copy detects rows cut off the
+    end of the file, which the chain alone cannot.
+- **The approver public key** is re-read whenever the file changes, so `make keys` needs no
+  executor restart. Without the key, every real call is 401 and dry runs still work.
+  - Only `secrets/approver/public/` is mounted.
+  - Docker would otherwise create a missing single-file mount source as a root-owned directory,
+    so `make secrets` creates the directory.
+- **New dependencies** (approved):
+  - `pyjwt[crypto]` 2.15.1, with cryptography 51.0.1 pinned.
+  - pyyaml 6.0.4, already used by chaos.
+  - pytest 9.2.0 as a dev dependency group.
+
+### Checked on the live stack
+- From inside the executor, socket-proxy-exec answered:
+  - 200 to list and to inspect orders.
+  - 403 to inspect or restart postgres, the deployer or the executor; stop; kill; create; exec;
+    images; ping; info; logs; update; networks; volumes; and a `..` path.
+  - 405 to DELETE.
+- A real signed restart of notifier was executed, its replay returned 409, and wrong params 403.
+- toggle_flag ran as `flag_writer`. set_config went through the deployer and appears in its
+  history with actor `executor`.
+- `pg_terminate` in filter mode terminated an `app_rw` idle-in-transaction session and skipped a
+  superuser session with the same application name.
+- `/audit/verify` reported a valid chain, the audit lines are in Loki, and
+  `executor_actions_total` is in Prometheus.

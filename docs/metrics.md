@@ -49,7 +49,8 @@ DB metrics exist only in services with a database (orders, inventory, payments, 
 | Name | Source | Notes |
 |---|---|---|
 | `up{job="services", service}` | Prometheus | Scrape health of each app service |
-| `up{job="tooling", service}` | Prometheus | Responder-side tooling (inspector); same common metrics as the services, no SLOs |
+| `up{job="tooling", service}` | Prometheus | Responder-side tooling (inspector, executor); same common metrics as the services, no SLOs |
+| `executor_actions_total{service, action, decision}` | counter | Executor audit rows. action: restart, rollback, scale, set_config, toggle_flag, pg_terminate, unknown; decision: refused, approved, executed, failed, dry_run |
 | `container_memory_rss{service}` | cAdvisor | Anonymous (resident) memory; what an OOM is about. Used by MemoryGrowth and the memory panels. `service` from the compose label (relabelled) |
 | `container_memory_working_set_bytes{service}` | cAdvisor | Also counts reclaimable kernel slab, so it sits near the limit on long-running containers; not used for alerting |
 | `container_spec_memory_limit_bytes{service}` | cAdvisor | 0 when the container has no limit. App containers have no swap (`memswap_limit` = memory limit), so hitting it means an OOM kill |

@@ -17,6 +17,10 @@ postgres:
   app_role: app_rw            # services; DML only
   reserved_connections: 5     # kept for monitoring
   superuser_reserved_connections: 3
+  # Most connections all app replicas together may hold: sum over services of
+  # replicas x DB_POOL_MAX. 100 - 5 reserved - 3 superuser - 12 headroom (migrations, exporter,
+  # admin). The executor refuses scale/config changes that would raise the total above it.
+  pool_budget: 80
 
 services:
   gateway:

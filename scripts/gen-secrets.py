@@ -120,6 +120,13 @@ def main() -> int:
             f"DATABASE_URL=postgresql://responder_read:{s['RESPONDER_READ_PASSWORD']}"
             f"@postgres:5432/{db}"
         ],
+        "executor": [
+            f"DEPLOYER_WRITE_TOKEN={s['DEPLOYER_WRITE_TOKEN']}",
+            f"SIGNAL_DATABASE_URL=postgresql://responder_signal:{s['RESPONDER_SIGNAL_PASSWORD']}"
+            f"@postgres:5432/{db}",
+            f"FLAG_DATABASE_URL=postgresql://flag_writer:{s['FLAG_WRITER_PASSWORD']}"
+            f"@postgres:5432/{db}",
+        ],
         "postgres-exporter": [
             "DATA_SOURCE_NAME=postgresql://monitoring:"
             f"{s['MONITORING_PASSWORD']}@postgres:5432/{db}?sslmode=disable"
@@ -127,6 +134,14 @@ def main() -> int:
     }
     for name, content in files.items():
         write(DIR / f"{name}.env", [f"# Generated from secrets/host.env for {name}.", *content])
+
+    # Approver keys (make keys): the private key stays in secrets/approver/ on the host; only
+    # secrets/approver/public/ is mounted (into the executor). The mount needs the directory to
+    # exist, and the executor's uid must be able to read it.
+    approver = DIR / "approver"
+    approver.mkdir(mode=0o700, exist_ok=True)
+    (approver / "public").mkdir(mode=0o755, exist_ok=True)
+    os.chmod(approver / "public", 0o755)
 
     print(f"secrets/: host.env + {len(files)} container files")
     if carried:

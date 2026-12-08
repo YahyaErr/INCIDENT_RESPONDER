@@ -9,28 +9,32 @@ action. Two layers enforce it and neither is trusted alone:
 2. **Networks and narrow permissions**: internal Docker networks, per-path socket proxies,
    Postgres roles tied to one network each by pg_hba, one secrets file per container.
 
-Status: Phase 4 Part B (networks, roles, deployer write token, secrets, read gateway,
-inspector). The executor and the responder are added in Parts C-E; their rows are marked (planned).
+Status: Phase 4 Part C (networks, roles, deployer write token, secrets, read gateway,
+inspector, executor and its socket proxy). The responder container is added in Part E; its rows
+are marked (planned).
 
 ## Networks
 
-Every network is `internal: true` (no internet, no host) except the three `edge-*` networks, which
+Every network is `internal: true` (no internet, no host) except the four `edge-*` networks, which
 exist only so Docker can publish a port on 127.0.0.1 (it cannot publish from an internal network).
 
 | Network | Members | Purpose |
 |---|---|---|
 | backend | gateway, orders, inventory, payments, notifier, mock-provider, postgres, redis, migrate, k6, postgres-exporter, redis-exporter, cadvisor, node-exporter, prometheus, chaos | the application; Prometheus scrapes here |
 | obs | prometheus, loki, alertmanager, grafana, alloy, alert-sink, read-gateway, inspector | observability stack; fixed subnet (`OBS_SUBNET`) for the webhook rule |
-| responder | read-gateway (planned: responder, executor) | the responder's only network |
-| control | deployer, chaos, read-gateway (planned: executor) | clients of the deployer API |
+| responder | read-gateway, executor (planned: responder) | the responder's only network |
+| control | deployer, chaos, read-gateway, executor | clients of the deployer API |
 | deploy-db | deployer, postgres | release migrations, flag history |
 | deploy-docker | deployer, socket-proxy-deploy | the deployer's Docker API |
 | inspect-db | postgres, inspector | role responder_read only (pg_hba) |
-| executor-db | postgres (planned: executor) | roles responder_signal, flag_writer only (pg_hba) |
+| executor-db | postgres, executor | roles responder_signal, flag_writer only (pg_hba) |
+| exec-docker | executor, socket-proxy-exec | the executor's Docker API |
+| exec-metrics | executor, prometheus | metrics scrape (keeps the executor off obs) |
 | chaos-docker (chaos project) | chaos, chaos-docker-proxy | the injector's Docker API |
 | edge-gateway | gateway | 127.0.0.1:8080 |
 | edge-obs | grafana, prometheus, alertmanager | 127.0.0.1:3000, 9090, 9093 |
 | edge-deployer | deployer | 127.0.0.1:8091 |
+| edge-executor | executor | 127.0.0.1:8092 (debugging, `make approve`'s dry run) |
 | chaos default (chaos project) | chaos | 127.0.0.1:8090 |
 
 Subnets of the networks Postgres joins are fixed in `.env` (`BACKEND_SUBNET`, `DEPLOY_DB_SUBNET`,
@@ -43,24 +47,32 @@ at every Postgres start.
 Checked by probing from inside the containers (TCP connect; "-" = no route, the name does not
 even resolve).
 
-| From \ To | app services (:8000, :9001) | postgres | redis | prometheus | loki / grafana / alertmanager | deployer | Docker API | internet |
-|---|---|---|---|---|---|---|---|---|
-| app services | yes (backend) | yes, as app_rw | yes | yes (no admin API) | - | - | - | - |
-| prometheus | yes (scrape) | yes (port only) | yes | self | yes | - | - | yes (edge-obs) |
-| alertmanager, grafana | - | - | - | yes | yes | - | - | yes (edge-obs) |
-| loki, alloy, alert-sink | - | - | - | yes | yes | - | alloy: read-only socket | - |
-| deployer | - | yes, as admin (deploy-db) | - | - | - | self | socket-proxy-deploy | yes (edge-deployer) |
-| chaos | yes | yes, as admin / app_rw | yes | yes | - | yes (control, token) | chaos-docker-proxy | yes (default) |
-| host (127.0.0.1) | gateway only | - | - | :9090 | grafana :3000, alertmanager :9093 | :8091 | (docker CLI) | |
-| read-gateway | - | - | - | allowlisted reads | Loki reads; alert-sink (webhook) | GET /deploys only | - | - |
-| inspector | - | yes, as responder_read (inspect-db) | - | yes (obs) | yes (obs) | - | - | - |
-| responder network | - | - | - | - | - | - | - | - |
+| From \ To | app services (:8000, :9001) | postgres | redis | prometheus | loki / grafana / alertmanager | deployer | executor | Docker API | internet |
+|---|---|---|---|---|---|---|---|---|---|
+| app services | yes (backend) | yes, as app_rw | yes | yes (no admin API) | - | - | - | - | - |
+| prometheus | yes (scrape) | yes (port only) | yes | self | yes | - | yes (exec-metrics) | - | yes (edge-obs) |
+| alertmanager, grafana | - | - | - | yes | yes | - | - | - | yes (edge-obs) |
+| loki, alloy, alert-sink | - | - | - | yes | yes | - | - | alloy: read-only socket | - |
+| deployer | - | yes, as admin (deploy-db) | - | - | - | self | - | socket-proxy-deploy | yes (edge-deployer) |
+| chaos | yes | yes, as admin / app_rw | yes | yes | - | yes (control, token) | yes (control; token-gated) | chaos-docker-proxy | yes (default) |
+| host (127.0.0.1) | gateway only | - | - | :9090 | grafana :3000, alertmanager :9093 | :8091 | :8092 | (docker CLI) | |
+| read-gateway | - | - | - | allowlisted reads | Loki reads; alert-sink (webhook) | GET /deploys only | (no route configured) | - | - |
+| inspector | - | yes, as responder_read (inspect-db) | - | yes (obs) | yes (obs) | - | - | - | - |
+| executor | - | yes, as responder_signal / flag_writer (executor-db) | - | - | - | yes (control, write token) | self | socket-proxy-exec | yes (edge-executor) |
+| responder network | - | - | - | - | - | - | :8092 (and :9000 metrics) | - | - |
 
 Published ports have outbound internet through their edge network; this was already true in
 Phase 3 and is accepted for a local sandbox.
 
-Last row: probed from a throwaway container on the `responder` network: only `read-gateway:8080`
-resolves. Everything the responder reads goes through it.
+Last row: probed from a throwaway container on the `responder` network: only `read-gateway` and
+`executor` resolve. Everything the responder reads goes through the read gateway; everything it
+changes goes through the executor's gate. The executor's metrics port (9000) is reachable there
+too: it exposes only `executor_actions_total` and the common process metrics, less than
+`GET /audit`, which the responder may read anyway.
+
+The executor sits on `control` (the spec's network list) to reach the deployer; chaos is on
+`control` too, so the two can reach each other's port. Each side's API needs a token the other
+does not hold (CHAOS_TOKEN; approval tokens).
 
 ## Read gateway
 
@@ -118,11 +130,32 @@ trusted for the healthcheck and `docker compose exec postgres psql`.
 | grafana | GF_SECURITY_ADMIN_PASSWORD |
 | postgres-exporter | DATA_SOURCE_NAME (monitoring) |
 | inspector | DATABASE_URL (responder_read) |
-| read-gateway | none |
+| executor | DEPLOYER_WRITE_TOKEN, SIGNAL_DATABASE_URL (responder_signal), FLAG_DATABASE_URL (flag_writer); approver **public** key (mounted file) |
+| read-gateway, socket-proxy-exec | none |
+
+The approver's private key never enters a container. `secrets/approver/public/` (mode 755, the
+public key only) is the one approver path mounted, into the executor.
 
 ## Deployer
 
 `POST /deploy`, `/config`, `/scale` require `X-Deployer-Token` (constant-time compare; refused
-when the deployer has no token configured). Holders: chaos, the executor (planned), the host's
+when the deployer has no token configured). Holders: chaos, the executor, the host's
 `make deploy`. `GET /deploys`, `/images`, `/migrations` are open to whoever can reach the deployer:
 the control network and 127.0.0.1.
+
+## Executor
+
+`executor/README.md` has the API and the gate. Layers, from the outside in:
+
+| Layer | What it stops |
+|---|---|
+| Networks | Only the responder network, `control` and 127.0.0.1 reach port 8092. The executor reaches only the deployer, its socket proxy and Postgres (as two narrow roles). |
+| Gate step 1-3 | Anything not signed by the approver's Ed25519 key, expired (5 min), for other params/action/incident, or replayed. The private key stays on the host. |
+| Gate step 4 | Anything `catalog/policy.yaml` does not allow: unknown services, never-touched services (postgres, mock-provider), unknown config keys or values (URL host allowlist, integer ranges), replica limits, protected Postgres sessions. |
+| Gate step 5-6 | Repeating actions (sliding-window rate limits from the audit log), overlapping actions on one service (lock), rollbacks across a release migration, scale/pool changes over the connection budget, terminating a different session than the one approved. |
+| socket-proxy-exec | Any Docker call except list, inspect, restart and start; inspect/restart/start only for containers named `<project>-(gateway|orders|inventory|payments|notifier|redis)-<n>`. Create, delete, exec, kill, stop, images, networks, volumes, logs: 403/405 (checked from inside the executor). |
+| Postgres roles | responder_signal can only signal non-superuser backends; flag_writer can only update `feature_flags` (and its trigger writes the change row). |
+| Audit log | Every attempt, allowed or refused, as a hash-chained, append-only SQLite row and a JSON line in Loki. |
+
+Container hardening: uid 10001, read-only root filesystem, all capabilities dropped,
+no-new-privileges; writable only `/data` (audit volume).

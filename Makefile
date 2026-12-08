@@ -25,7 +25,7 @@ CHAOS_CURL    = . ./.env; . ./$(HOST_SECRETS); curl -sS -H "X-Chaos-Token: $${CH
 export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
-.PHONY: help secrets build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys \
+.PHONY: help secrets build up down reset ps logs seed smoke lint test load targets alerts check-obs images deploy deploys \
         scenarios inject soft-reset verify-scenario verify-all check-read-gateway check-no-leaks drill drill-done eval
 
 help: ## Show this help
@@ -65,7 +65,7 @@ ps: .env ## Show container status
 logs: .env ## Tail logs; optionally one service: make logs s=postgres
 	$(COMPOSE) logs -f --tail=100 $(s)
 
-lint: ## Run ruff, hadolint, promtool, amtool and scenario schema validation
+lint: ## Run ruff, hadolint, promtool, amtool, scenario schema and executor policy validation
 	uvx ruff@$(RUFF_VERSION) check .
 	uvx ruff@$(RUFF_VERSION) format --check .
 	@files=$$(find . -name 'Dockerfile*' -not -path './node_modules/*' -not -path './.git/*'); \
@@ -76,7 +76,11 @@ lint: ## Run ruff, hadolint, promtool, amtool and scenario schema validation
 	$(PROMTOOL) check rules rules/recording.yml rules/alerts.yml
 	$(PROMTOOL) test rules tests/alerts_test.yml
 	uv run --quiet --package chaos python -m chaos.validate
+	uv run --quiet --package executor python -m executor.policy
 	docker run --rm -v $(CURDIR)/infra/alertmanager:/etc/alertmanager:ro --entrypoint amtool $(AM_IMG) check-config /etc/alertmanager/alertmanager.yml
+
+test: ## Unit tests (pytest): executor gate, tokens, policy, audit chain, rate limits, locks
+	uv run --quiet --package executor pytest -q executor/tests
 
 seed: .env ## Load seed data (200 products with stock); idempotent
 	./scripts/seed-db.sh

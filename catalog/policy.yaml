@@ -1,0 +1,87 @@
+# Action executor policy (executor/, docs/security.md). The executor refuses anything not allowed
+# here with 422, before touching anything. Validated by `make lint` (python -m executor.policy),
+# which also cross-checks services.yaml. Changes take effect when the executor restarts.
+version: 1
+
+# Never changed by the executor, whatever a token says. mock-provider stands in for an external
+# vendor: remediate on our side, never by changing the provider.
+never_touch: [postgres, mock-provider]
+
+# Per service: which actions are allowed. Anything not listed (tooling, observability, databases)
+# is unknown to the executor.
+services:
+  gateway:   { actions: [restart, rollback, set_config] }   # one replica: it publishes a port
+  orders:    { actions: [restart, rollback, scale, set_config] }
+  inventory: { actions: [restart, rollback, scale, set_config] }
+  payments:  { actions: [restart, rollback, scale, set_config] }
+  notifier:  { actions: [restart, rollback, scale, set_config] }
+  redis:     { actions: [restart] }                         # restart also starts it if stopped
+
+# set_config: the only keys that may be changed, per service, with the allowed values.
+config_keys:
+  PROVIDER_URL:
+    type: url
+    services: [payments]
+    schemes: [http]
+    hosts: [mock-provider]
+    ports: [8000]
+    description: Payment provider base URL.
+  DB_POOL_MAX:
+    type: int
+    services: [orders, inventory, payments, notifier]
+    min: 1
+    max: 20
+    description: >-
+      Max DB connections per replica. Also checked live: replicas x DB_POOL_MAX of every service
+      must fit postgres.pool_budget (services.yaml), and DB_POOL_MAX >= DB_POOL_MIN.
+  DB_POOL_MIN:
+    type: int
+    services: [orders, inventory, payments, notifier]
+    min: 0
+    max: 10
+    description: Connections opened at start. Checked live against DB_POOL_MAX.
+  HTTP_READ_TIMEOUT:
+    type: number
+    services: [gateway, orders, payments]
+    min: 0.5
+    max: 10
+    description: Seconds to wait for a downstream response.
+  CACHE_TTL_SECONDS:
+    type: int
+    services: [inventory]
+    min: 5
+    max: 300
+    description: Stock cache TTL.
+  LOG_LEVEL:
+    type: enum
+    services: [gateway, orders, inventory, payments, notifier]
+    values: [DEBUG, INFO, WARNING, ERROR]
+
+replicas: { min: 1, max: 4 }
+
+# How long restart waits for a container to become healthy.
+health_wait_seconds: 60
+
+# Sliding windows over the audit log (executed and failed actions; refusals and dry runs do not
+# count). per: target = per service (per flag for toggle_flag); action = all targets together.
+rate_limits:
+  restart:      { max: 2, window_seconds: 1800 }
+  rollback:     { max: 2, window_seconds: 3600 }
+  scale:        { max: 3, window_seconds: 1800 }
+  set_config:   { max: 3, window_seconds: 1800 }
+  toggle_flag:  { max: 3, window_seconds: 1800 }
+  pg_terminate: { max: 5, window_seconds: 600, per: action }
+  global:       { max: 10, window_seconds: 600 }
+
+# pg_terminate (role responder_signal). A session is terminated only if its role is allowed and
+# nothing protects it. Superusers and non-client backends are always protected.
+pg_terminate:
+  allowed_roles: [app_rw]
+  protected_roles: [monitoring, flag_writer, postgres]
+  protected_role_prefixes: [responder_]
+  protected_application_names: [executor, inspector, postgres_exporter]
+  protected_application_prefixes: [responder]
+  # Filter mode only (pid mode targets one checked session in any state).
+  allowed_states: [idle in transaction, idle in transaction (aborted), idle]
+  min_age_seconds: 30
+  max_count: 20

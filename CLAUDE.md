@@ -41,7 +41,9 @@ Only build the current phase. Don't pull later-phase work forward.
 - infra/{prometheus,alertmanager,loki,alloy,grafana}/  observability config
 - chaos/  chaos injector (FastAPI), scenarios/*.yaml with ground truth (Phase 3 Part C); separate
   compose project in docker-compose.chaos.yml
-- executor/  allowlisted action executor
+- executor/  allowlisted action executor (FastAPI, port 8092; gate, audit log, tests/)
+- catalog/policy.yaml  what the executor may change (services, config keys and values, replicas,
+  rate limits, pg_terminate protections)
 - inspector/  fixed read-only Postgres session/lock views (FastAPI, role responder_read)
 - infra/read-gateway/  nginx allowlist: the responder's only read path
 - agent/  LLM incident responder
@@ -63,7 +65,10 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make smoke`: end-to-end check through the gateway (needs curl and python3 on the host)
 - `make load [RATE=20] [DURATION=10m]`: k6 load, thresholds http_req_failed<0.1%, p95<300ms
 - `make lint`: ruff, hadolint, promtool (check config/rules, test rules), amtool, scenario schema
-  validation (`uv run --package chaos python -m chaos.validate`)
+  validation (`uv run --package chaos python -m chaos.validate`), executor policy validation
+  (`uv run --package executor python -m executor.policy`)
+- `make test`: pytest unit tests (executor/tests: tokens, hashing, policy, gate, rate limits,
+  locks, pg_terminate, audit chain)
 - `make targets`: Prometheus target health; `make alerts`: what alert-sink received
 - `make check-obs`: targets up, build_info, Loki logs per service, one trace across 4 services
 - `make images`: baseline images + every release variant (see "Release variants")
@@ -179,11 +184,14 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 
 ## Networks and secrets (Phase 4; docs/security.md, docs/decisions/0006-responder-and-executor.md)
 - All networks are `internal: true` except `edge-gateway`, `edge-obs` (Grafana, Prometheus,
-  Alertmanager) and `edge-deployer`, which exist only to publish a 127.0.0.1 port.
+  Alertmanager), `edge-deployer` and `edge-executor`, which exist only to publish a 127.0.0.1 port.
   backend: apps, postgres, redis, migrate, k6, exporters, cadvisor, node-exporter, prometheus,
-  chaos. obs: prometheus, loki, alertmanager, grafana, alloy, alert-sink. control: deployer, chaos.
-  deploy-db: deployer, postgres. deploy-docker: deployer, socket-proxy-deploy. inspect-db and
-  executor-db: postgres (+ inspector / executor). Alloy keeps its read-only socket mount.
+  chaos. obs: prometheus, loki, alertmanager, grafana, alloy, alert-sink, read-gateway, inspector.
+  control: deployer, chaos, read-gateway, executor. deploy-db: deployer, postgres. deploy-docker:
+  deployer, socket-proxy-deploy. inspect-db: postgres, inspector. executor-db: postgres, executor.
+  exec-docker: executor, socket-proxy-exec. exec-metrics: executor, prometheus. responder:
+  read-gateway, executor (Part E: responder). edge-executor publishes 127.0.0.1:8092 (debugging
+  and make approve only). Alloy keeps its read-only socket mount.
 - Networks Postgres joins have fixed subnets from .env (`*_SUBNET`, 10.213.x); pg_hba.conf is
   rendered from them at start (infra/postgres/hba/). Change a subnet only in .env.
 - DB roles (migration 0005): responder_read (pg_read_all_stats, inspect-db only, limit 2),
@@ -204,6 +212,28 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   location with a fixed upstream URI; access log JSON without query strings.
 - inspector (inspector/, FastAPI) on inspect-db + obs, role responder_read, pool 1, no SQL input.
   Prometheus job `tooling` (not `services`: no SLO alerts for it).
+
+## Action executor (Phase 4 Part C; executor/README.md)
+- The only way the responder changes anything. POST /actions/{restart,rollback,scale,set_config,
+  toggle_flag,pg_terminate} with `Authorization: Bearer <token>` + `X-Responder-Id`;
+  `?dry_run=true` runs steps 4-6 without a token. GET /audit?incident_id=, GET /audit/verify.
+- Gate order (do not reorder): 1 signature/expiry 401 -> 2 params_hash of canonical
+  {action, params, incident_id} (sort_keys, separators (",",":")) 403 -> 3 jti unused, used up in
+  the same SQLite transaction as the "approved" audit row 409 -> 4 pydantic extra=forbid + policy
+  422 -> 5 rate limit 429, per-target lock 423 -> 6 live preconditions under the lock 409.
+- Tokens: Ed25519 JWT (EdDSA), claims jti, action, params_hash, incident_id, approver, iat, exp
+  (<= 5 min). The approver PRIVATE key never enters any container; the executor mounts only
+  secrets/approver/public/.
+- Docker via socket-proxy-exec: only GET /containers/json, GET /containers/<name>/json, POST
+  /containers/<name>/{restart,start}, names limited to gateway/orders/inventory/payments/
+  notifier/redis. rollback/scale/set_config via the deployer (actor "executor"); toggle_flag as
+  flag_writer; pg_terminate as responder_signal (only app_rw sessions; protected roles/apps).
+- Audit: SQLite on executor_data, hash chain, UPDATE/DELETE triggers raise, every row also a JSON
+  line in Loki (`{service="executor"} |= "audit"`). Metric executor_actions_total.
+- Pool budget: postgres.pool_budget (80) in catalog/services.yaml; scale/DB_POOL_MAX changes must
+  keep sum(replicas x DB_POOL_MAX) within it unless they lower the total.
+- Incident ids are visible to the agent (audit lines, deploy messages): use neutral ids
+  (inc-0001), never scenario ids.
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no
