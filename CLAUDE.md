@@ -77,6 +77,11 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make verify-scenario id=S03`, `make verify-all`: reset, load, inject, expected alerts in time, reset
 - `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, inspector views, catalog/ free of give-aways
 - `make check-read-gateway`: from the responder network, allowed reads 200, everything else 403
+- `make keys [force=1]`: approver Ed25519 key pair (secrets/approver/approver.key host only;
+  secrets/approver/public/approver.pub mounted into the executor); force=1 rotates
+- `make approve action=<a> incident=<id> params='<json>' [approver=]`: executor dry run, summary,
+  "Approve? [y/N]" on the terminal, prints a 5-minute single-use token (stdout only);
+  log of issued jtis in secrets/approver/issued.jsonl. A human answers the prompt, never a script.
 - `make drill [id=]`: reset, load, inject a random scenario without saying which;
   `make drill-done [outcome=] [diagnosis=]`: checks resolved_when, appends eval/human_baseline.csv, reveals
 - `make eval`: placeholder (Phase 6)
@@ -222,8 +227,10 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   the same SQLite transaction as the "approved" audit row 409 -> 4 pydantic extra=forbid + policy
   422 -> 5 rate limit 429, per-target lock 423 -> 6 live preconditions under the lock 409.
 - Tokens: Ed25519 JWT (EdDSA), claims jti, action, params_hash, incident_id, approver, iat, exp
-  (<= 5 min). The approver PRIVATE key never enters any container; the executor mounts only
-  secrets/approver/public/.
+  (<= 5 min), made on the host by `make approve` (scripts/approve.py) with the key from
+  `make keys`. The approver PRIVATE key never enters any container; the executor mounts only
+  secrets/approver/public/ and re-reads the key when it changes. Never automate the approval
+  prompt: the human answer is the control.
 - Docker via socket-proxy-exec: only GET /containers/json, GET /containers/<name>/json, POST
   /containers/<name>/{restart,start}, names limited to gateway/orders/inventory/payments/
   notifier/redis. rollback/scale/set_config via the deployer (actor "executor"); toggle_flag as

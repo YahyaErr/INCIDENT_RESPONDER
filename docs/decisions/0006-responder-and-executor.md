@@ -196,3 +196,26 @@ the executor, its socket proxy and the responder). The Makefile, CI and verify-s
   superuser session with the same application name.
 - `/audit/verify` reported a valid chain, the audit lines are in Loki, and
   `executor_actions_total` is in Prometheus.
+
+## Part D: approver keys and make approve
+
+- `make keys` (`scripts/keys.py`): Ed25519 pair. Private key `secrets/approver/approver.key`
+  (600 in a 700 folder), public key in its own folder `secrets/approver/public/` (755/644) because
+  that folder is what the executor mounts: a folder mount keeps the private key out of every
+  container by construction and lets an atomic file replace (rotation) show up inside the
+  container (a single-file bind mount would keep the old inode). Existing pairs are kept unless
+  `force=1`.
+- `make approve` (`scripts/approve.py`, host, executor's uv environment for pyjwt and the shared
+  `executor/canonical.py`): dry run first and no signature when it is refused; params_hash
+  cross-check with the executor; summary and `Approve? [y/N]` read from `/dev/tty`, so piping
+  `yes` into it does nothing and there is no non-interactive mode; the token is the only stdout
+  line (`T=$(make -s approve ...)`); the 5 minutes start at the approval. Make passes the values
+  through the environment (target-specific exports), so JSON params need no shell re-quoting.
+- `secrets/approver/issued.jsonl` records issued jtis (never tokens): tokens issued and never
+  used, or used for something refused, can be matched with the executor's audit log.
+- Unencrypted private key: protected by file permissions; whoever controls the host account is
+  the approver in this sandbox. A passphrase or a hardware key is the production answer.
+- Checked: `make keys` replaced the Part C throwaway key; a token signed with the throwaway key
+  is refused (401 signature); refused dry runs (postgres restart 422, same-tag rollback 409) end
+  without a prompt; bad input exits 2; with no terminal, the summary is shown and no token is
+  issued. A real approval needs the human at the prompt.

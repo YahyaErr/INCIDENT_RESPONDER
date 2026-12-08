@@ -9,8 +9,8 @@ action. Two layers enforce it and neither is trusted alone:
 2. **Networks and narrow permissions**: internal Docker networks, per-path socket proxies,
    Postgres roles tied to one network each by pg_hba, one secrets file per container.
 
-Status: Phase 4 Part C (networks, roles, deployer write token, secrets, read gateway,
-inspector, executor and its socket proxy). The responder container is added in Part E; its rows
+Status: Phase 4 Part D (networks, roles, deployer write token, secrets, read gateway,
+inspector, executor and its socket proxy, approver keys and `make approve`). The responder container is added in Part E; its rows
 are marked (planned).
 
 ## Networks
@@ -159,3 +159,20 @@ the control network and 127.0.0.1.
 
 Container hardening: uid 10001, read-only root filesystem, all capabilities dropped,
 no-new-privileges; writable only `/data` (audit volume).
+
+## Approver keys and tokens
+
+| File | Mode | Who reads it |
+|---|---|---|
+| `secrets/approver/approver.key` (Ed25519, PKCS#8 PEM) | 600, folder 700 | `scripts/approve.py` on the host only; never mounted |
+| `secrets/approver/public/approver.pub` | 644, folder 755 | the executor (folder mounted read-only at `/run/approver`) |
+| `secrets/approver/issued.jsonl` | 600 | the host; one line per issued token (jti, action, params_hash, incident, approver, times; never the token) |
+
+- `make keys` creates the pair once; `make keys force=1` rotates it, and every token signed with
+  the old key is refused (401) from then on (the executor re-reads the public key on change).
+- `make approve` shows the executor's dry run first and signs nothing when it is refused; it
+  checks the executor's params_hash against its own; then asks `Approve? [y/N]` on `/dev/tty`
+  (no terminal, no token). The token is valid 5 minutes from the approval, for one call.
+- The private key is unencrypted and protected by file permissions (host account = approver). A
+  passphrase would add a prompt per approval; anyone with the host account can approve anyway.
+- The approval prompt is the human control: no script, agent or pipe may answer it.

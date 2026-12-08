@@ -26,7 +26,7 @@ export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
 .PHONY: help secrets build up down reset ps logs seed smoke lint test load targets alerts check-obs images deploy deploys \
-        scenarios inject soft-reset verify-scenario verify-all check-read-gateway check-no-leaks drill drill-done eval
+        scenarios inject soft-reset verify-scenario verify-all keys approve check-read-gateway check-no-leaks drill drill-done eval
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -139,6 +139,17 @@ check-read-gateway: .env ## Read gateway allowlist: allowed reads 200, everythin
 	@docker run --rm --network $(MAIN_PROJECT)_responder --read-only --cap-drop ALL \
 		-v $(CURDIR)/scripts/check-read-gateway.py:/check.py:ro --entrypoint python \
 		incident-lab/inspector:1.0.0 /check.py
+
+keys: ## Approver Ed25519 key pair in secrets/approver/ (private key host only); force=1 rotates
+	@uv run --quiet --frozen --package executor python scripts/keys.py $(if $(force),--force)
+
+# Values reach approve.py through the environment, so JSON params need no extra shell quoting.
+approve: export APPROVE_ACTION = $(action)
+approve: export APPROVE_INCIDENT = $(incident)
+approve: export APPROVE_PARAMS = $(params)
+approve: export APPROVE_APPROVER = $(approver)
+approve: .env ## Dry-run, confirm, sign: make approve action=restart incident=inc-0001 params='{"service":"orders"}' [approver=]
+	@uv run --quiet --frozen --package executor python scripts/approve.py
 
 check-no-leaks: .env $(HOST_SECRETS) ## Fail if Loki, Prometheus, deploy history or catalog/ reveal injected failures
 	./scripts/check-no-leaks.sh
