@@ -13,7 +13,7 @@ across ~40 scenarios, and a Next.js UI shows a live timeline.
 - Windows users: use WSL
 
 ## Observability
-Grafana http://localhost:3000 (admin / `GRAFANA_ADMIN_PASSWORD` from `.env`), Prometheus
+Grafana http://localhost:3000 (admin / `GRAFANA_ADMIN_PASSWORD` from `secrets/host.env`), Prometheus
 http://localhost:9090, Alertmanager http://localhost:9093. Ports are configurable in `.env`.
 
 ## Deploys
@@ -30,7 +30,7 @@ checks that nothing the responder sees gives the answer away.
 ## Quick start
 ```
 cp .env.example .env
-make up      # build + start everything, wait healthy, seed
+make up      # creates secrets/ (make secrets), builds + starts everything, waits healthy, seeds
 make smoke   # end-to-end check (needs curl + python3)
 make load RATE=20 DURATION=3m
 make check-obs  # metrics, logs and tracing end to end

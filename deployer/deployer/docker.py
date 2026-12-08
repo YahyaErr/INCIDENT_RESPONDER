@@ -52,6 +52,12 @@ class Docker:
     async def inspect(self, cid: str) -> dict:
         return (await self._call("GET", f"/containers/{cid}/json")).json()
 
+    async def images(self, repo: str) -> list[dict]:
+        """Local images whose reference matches repo (any tag)."""
+        filters = {"reference": [repo]}
+        r = await self._call("GET", "/images/json", params={"filters": json.dumps(filters)})
+        return r.json()
+
     async def image(self, ref: str) -> dict | None:
         r = await self.http.get(f"/images/{quote(ref, safe='')}/json")
         if r.status_code == 404:

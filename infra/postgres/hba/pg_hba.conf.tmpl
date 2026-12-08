@@ -1,0 +1,17 @@
+# Rendered at container start by start.sh (subnets from .env). First match wins.
+# Each network Postgres joins has a fixed subnet, so a role can be tied to the network it may
+# connect from. Change a subnet in .env and the compose networks together (they use the same vars).
+# TYPE  DATABASE  USER              ADDRESS                METHOD
+# Inside the container (pg_isready healthcheck, `compose exec postgres psql`, initdb).
+local   all       all                                      trust
+# Responder roles: only from their own network.
+host    @DB@      responder_read    @INSPECT_DB_SUBNET@    scram-sha-256
+host    @DB@      responder_signal  @EXECUTOR_DB_SUBNET@   scram-sha-256
+host    @DB@      flag_writer       @EXECUTOR_DB_SUBNET@   scram-sha-256
+host    all       responder_read,responder_signal,flag_writer  all  reject
+# Services, chaos's held sessions, the exporter and admin tooling on backend; the deployer on deploy-db.
+host    @DB@      app_rw            @BACKEND_SUBNET@       scram-sha-256
+host    @DB@      monitoring        @BACKEND_SUBNET@       scram-sha-256
+host    @DB@      @ADMIN@           @BACKEND_SUBNET@       scram-sha-256
+host    @DB@      @ADMIN@           @DEPLOY_DB_SUBNET@     scram-sha-256
+host    all       all               all                    reject

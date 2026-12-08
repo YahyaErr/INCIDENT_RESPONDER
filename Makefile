@@ -18,11 +18,13 @@ actor         ?= $(USER)
 MAIN_PROJECT  := $(shell sed -n "s/^COMPOSE_PROJECT_NAME=//p" .env 2>/dev/null)
 CHAOS_COMPOSE := MAIN_PROJECT=$(MAIN_PROJECT) docker compose --env-file .env -p incident-lab-chaos -f docker-compose.chaos.yml
 CHAOS         = http://127.0.0.1:$${CHAOS_PORT:-8090}
-CHAOS_CURL    = . ./.env; curl -sS -H "X-Chaos-Token: $${CHAOS_TOKEN}"
+# Secrets for host-side commands (never mounted into a container): make secrets.
+HOST_SECRETS  := secrets/host.env
+CHAOS_CURL    = . ./.env; . ./$(HOST_SECRETS); curl -sS -H "X-Chaos-Token: $${CHAOS_TOKEN}"
 export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
-.PHONY: help build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys \
+.PHONY: help secrets build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys \
         scenarios inject soft-reset verify-scenario verify-all check-no-leaks drill drill-done eval
 
 help: ## Show this help
@@ -31,11 +33,17 @@ help: ## Show this help
 .env:
 	@echo "ERROR: .env not found. Run: cp .env.example .env" >&2; exit 1
 
-build: .env ## Build all service images (and the chaos injector)
+secrets: .env ## Create/refresh secrets/ (host.env + one env file per container); keeps existing values
+	@python3 scripts/gen-secrets.py
+
+$(HOST_SECRETS): .env
+	@python3 scripts/gen-secrets.py
+
+build: .env $(HOST_SECRETS) ## Build all service images (and the chaos injector)
 	$(COMPOSE) build
 	$(CHAOS_COMPOSE) build
 
-up: .env ## Build, start everything, wait until healthy, seed the DB
+up: .env secrets ## Build, start everything, wait until healthy, seed the DB
 	$(COMPOSE) up -d --build
 	./scripts/wait-healthy.sh
 	./scripts/seed-db.sh
@@ -84,7 +92,7 @@ targets: .env ## Show Prometheus scrape target health
 alerts: .env ## Print what alert-sink has received (oldest first)
 	@$(COMPOSE) exec -T alert-sink python -c 'import json,urllib.request; [print(e["received_at"], a["status"].upper().ljust(8), a["labels"].get("alertname","").ljust(24), a["labels"].get("service","").ljust(14), a["labels"].get("severity","")) for e in json.load(urllib.request.urlopen("http://localhost:8000/alerts")) for a in e["payload"]["alerts"]] or print("(no alerts received)")'
 
-check-obs: .env ## Verify targets, build_info, Loki logs and cross-service tracing
+check-obs: .env $(HOST_SECRETS) ## Verify targets, build_info, Loki logs and cross-service tracing
 	./scripts/check-observability.sh
 
 images: .env ## Build baseline images and every release variant
@@ -95,39 +103,40 @@ images: .env ## Build baseline images and every release variant
 			-f services/$$svc/Dockerfile . >/dev/null || exit 1; done
 	@docker images --format '{{.Repository}}:{{.Tag}}' 'incident-lab/*' | sort
 
-deploy: .env ## Deploy a release: make deploy s=payments tag=1.0.1 [msg="..."] [actor=you]
+deploy: .env $(HOST_SECRETS) ## Deploy a release: make deploy s=payments tag=1.0.1 [msg="..."] [actor=you]
 	@test -n "$(s)" -a -n "$(tag)" || { echo "usage: make deploy s=<service> tag=<x.y.z>"; exit 1; }
-	@. ./.env; curl -sS -X POST $(DEPLOYER)/deploy -H 'Content-Type: application/json' \
+	@. ./.env; . ./$(HOST_SECRETS); curl -sS -X POST $(DEPLOYER)/deploy -H 'Content-Type: application/json' \
+		-H "X-Deployer-Token: $${DEPLOYER_WRITE_TOKEN}" \
 		-d '{"service":"$(s)","tag":"$(tag)","actor":"$(actor)","message":"$(msg)"}' | python3 -m json.tool
 
 deploys: .env ## Change history: make deploys [s=payments] [since=2h]
 	@. ./.env; curl -fsS -G $(DEPLOYER)/deploys --data-urlencode "service=$(s)" --data-urlencode "since=$(since)" | \
 		python3 -c 'import sys,json; d=json.load(sys.stdin); [print(c["time"], c["kind"].ljust(12), (c.get("service") or "-").ljust(13), c["actor"].ljust(12), c["message"], ("[" + c["status"] + ", health=" + str(c.get("health")) + "]") if "status" in c else "", ("migrations=" + ",".join(c["migrations"])) if c.get("migrations") else "", ("diff=" + json.dumps(c["config_diff"])) if c.get("config_diff") else "") for c in d["changes"]] or print("(no changes)"); [print("note:", n) for n in d["notes"]]'
 
-scenarios: .env ## List chaos scenarios
+scenarios: .env $(HOST_SECRETS) ## List chaos scenarios
 	@$(CHAOS_CURL) $(CHAOS)/scenarios | python3 -c 'import sys,json; [print(s["id"], s["difficulty"], s["category"].ljust(25), s["title"]) for s in json.load(sys.stdin)]'
 
-inject: .env ## Inject a scenario (no load, no reset): make inject id=S03
+inject: .env $(HOST_SECRETS) ## Inject a scenario (no load, no reset): make inject id=S03
 	@test -n "$(id)" || { echo "usage: make inject id=<scenario>"; exit 1; }
 	@$(CHAOS_CURL) -X POST $(CHAOS)/scenarios/$(id)/inject; echo
 
-soft-reset: .env ## Soft reset to the baseline; waits for health and quiet alerts
+soft-reset: .env $(HOST_SECRETS) ## Soft reset to the baseline; waits for health and quiet alerts
 	@$(CHAOS_CURL) --max-time 900 -X POST $(CHAOS)/reset | python3 -m json.tool
 
-verify-scenario: .env ## Reset, load, inject, check alerts fire in time, reset: make verify-scenario id=S03
+verify-scenario: .env $(HOST_SECRETS) ## Reset, load, inject, check alerts fire in time, reset: make verify-scenario id=S03
 	@test -n "$(id)" || { echo "usage: make verify-scenario id=<scenario>"; exit 1; }
 	python3 scripts/verify-scenario.py $(id)
 
-verify-all: .env ## verify-scenario for every scenario, then a summary table
+verify-all: .env $(HOST_SECRETS) ## verify-scenario for every scenario, then a summary table
 	python3 scripts/verify-scenario.py --all
 
-check-no-leaks: .env ## Fail if Loki, Prometheus, deploy history or catalog/ reveal injected failures
+check-no-leaks: .env $(HOST_SECRETS) ## Fail if Loki, Prometheus, deploy history or catalog/ reveal injected failures
 	./scripts/check-no-leaks.sh
 
-drill: .env ## Start a drill: reset, load, inject a random scenario (not shown) [id=S06] (docs/drills.md)
+drill: .env $(HOST_SECRETS) ## Start a drill: reset, load, inject a random scenario (not shown) [id=S06] (docs/drills.md)
 	@python3 scripts/drill.py start $(id)
 
-drill-done: .env ## Finish a drill: check recovery, record eval/human_baseline.csv, reveal the answer
+drill-done: .env $(HOST_SECRETS) ## Finish a drill: check recovery, record eval/human_baseline.csv, reveal the answer
 	@outcome="$(outcome)" diagnosis="$(diagnosis)" python3 scripts/drill.py done
 
 eval: ## Run the eval harness (placeholder)

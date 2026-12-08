@@ -1,7 +1,8 @@
 # Chaos injector: a SEPARATE compose project (incident-lab-chaos), so nothing the agent sees can
 # reach or reveal it: Alloy and cAdvisor only collect containers of the main project, its store
 # is on its own volume, its Docker proxy on its own internal network. It joins the main
-# project's backend network to reach the services, deployer, Postgres, Redis and Prometheus.
+# project's backend network (services, Postgres, Redis, Prometheus) and control network
+# (the deployer). Secrets come from secrets/chaos.env.
 # Run it through the Makefile (it sets MAIN_PROJECT; `-p` hides COMPOSE_PROJECT_NAME).
 # Published on 127.0.0.1 only; the API also requires X-Chaos-Token. See chaos/README.md.
 
@@ -35,14 +36,12 @@ services:
       context: .
       dockerfile: chaos/Dockerfile
     restart: unless-stopped
+    # CHAOS_TOKEN, CONTROL_TOKEN, ADMIN_DATABASE_URL, DEPLOYER_WRITE_TOKEN and APP_DATABASE_URL
+    # (held sessions, e.g. a reporting job, use the application role like any client would).
+    env_file: [secrets/chaos.env]
     environment:
-      CHAOS_TOKEN: ${CHAOS_TOKEN:?set in .env}
       COMPOSE_PROJECT: ${MAIN_PROJECT:?the main compose project, set by the Makefile}
       DOCKER_URL: http://chaos-docker-proxy:2375
-      CONTROL_TOKEN: ${CONTROL_TOKEN:?set in .env}
-      ADMIN_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-      # Held sessions (e.g. a reporting job) use the application role, like any client would.
-      APP_DATABASE_URL: postgresql://app_rw:${APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       # Baseline restored by POST /reset.
       GATEWAY_TAG: ${GATEWAY_TAG}
       ORDERS_TAG: ${ORDERS_TAG}
@@ -59,6 +58,7 @@ services:
     networks:
       - default
       - backend
+      - control
       - chaos-docker
     healthcheck:
       test:
@@ -81,6 +81,9 @@ networks:
   backend:
     external: true
     name: ${MAIN_PROJECT}_backend
+  control:
+    external: true
+    name: ${MAIN_PROJECT}_control
   chaos-docker:
     driver: bridge
     internal: true

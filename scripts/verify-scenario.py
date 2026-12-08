@@ -26,11 +26,13 @@ POLL = 10
 
 
 def dotenv() -> dict[str, str]:
+    """Settings from .env plus the host's secrets (secrets/host.env, make secrets)."""
     out = {}
-    for line in (ROOT / ".env").read_text().splitlines():
-        if line.strip() and not line.lstrip().startswith("#") and "=" in line:
-            key, _, value = line.partition("=")
-            out[key.strip()] = value.strip()
+    for path in (ROOT / ".env", ROOT / "secrets" / "host.env"):
+        for line in path.read_text().splitlines():
+            if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+                key, _, value = line.partition("=")
+                out[key.strip()] = value.strip()
     return out
 
 

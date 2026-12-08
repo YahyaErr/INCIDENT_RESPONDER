@@ -53,7 +53,9 @@ Only build the current phase. Don't pull later-phase work forward.
 
 ## Make commands
 - `make help`: list targets
-- `make up`: build, start everything (app + observability), wait until healthy, seed (needs `.env`: `cp .env.example .env`)
+- `make up`: build, start everything (app + observability), wait until healthy, seed (needs `.env`: `cp .env.example .env`;
+  runs `make secrets`)
+- `make secrets`: create/refresh secrets/ (host.env + one env file per container), keeps existing values
 - `make down`: stop (keeps volumes); `make reset`: down -v, then up
 - `make build`, `make ps`, `make logs [s=<service>]`, `make seed`
 - `make smoke`: end-to-end check through the gateway (needs curl and python3 on the host)
@@ -72,8 +74,9 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make eval`: placeholder (Phase 6)
 
 ## Architecture notes (Phase 1)
-- Only the gateway is published (127.0.0.1:8080). Everything else is on the internal `backend`
-  network; the gateway also joins `edge` to publish its port. Postgres/redis have no host ports.
+- Only the gateway is published (127.0.0.1:8080). Apps are on the internal `backend` network; the
+  gateway also joins `edge-gateway` to publish its port. Postgres/redis have no host ports.
+  Phase 4 networks: see "Networks and secrets (Phase 4)".
 - Gateway routes: /api/orders[/id] -> orders, /api/stock/* -> inventory,
   /api/payments/{id} -> payments, POST /api/payments/refund -> payments /refund.
 - Order flow: reserve (inventory, returns unit_price) -> insert pending -> pay -> paid/payment_failed
@@ -81,7 +84,7 @@ Only build the current phase. Don't pull later-phase work forward.
 - Image tags come from `.env` (`<SERVICE>_TAG`); images are `incident-lab/<service>:<tag>`.
 
 ## Observability (Phase 2)
-- Host ports (127.0.0.1, configurable in .env): Grafana 3000 (admin / GRAFANA_ADMIN_PASSWORD),
+- Host ports (127.0.0.1, configurable in .env): Grafana 3000 (admin / GRAFANA_ADMIN_PASSWORD in secrets/host.env),
   Prometheus 9090, Alertmanager 9093, gateway 8080. Everything else is internal.
 - App metrics on internal port 9000. Instrumentation lives only in services/common:
   middleware.py (RED + access log + trace id), http.py (client metrics, X-Request-ID
@@ -109,7 +112,7 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 
 ## Fault flags and feature flags (Phase 3 Part A; docs/decisions/0004-fault-and-feature-flags.md)
 - Control port 9001 on every app service (`common/control.py`): stdlib HTTP server in a thread,
-  header `X-Control-Token` = env `CONTROL_TOKEN` (.env). Not published, no metrics, no logs.
+  header `X-Control-Token` = env `CONTROL_TOKEN` (secrets/). Not published, no metrics, no logs.
   `GET/POST/DELETE /flags`, `DELETE /flags/<name>`; mock-provider also `GET/POST /admin/config`
   (latency_ms, error_rate). Flags are in memory: a restart clears them.
 - Flags: inventory `leak_memory {bytes_per_request}` (cache.py); common `leak_conn_on_error
@@ -139,6 +142,9 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   archive, image inspect; no exec/kill/pull). History in SQLite (volume deployer_data) + feature
   flag changes from Postgres. Recreated containers get config-hash "deployer", so `make up`
   restores the baseline tags from .env. `make load` runs k6 with --no-deps.
+- Deployer write endpoints (POST /deploy, /config, /scale) need header `X-Deployer-Token`
+  (DEPLOYER_WRITE_TOKEN: chaos, executor, host `make deploy`); GET /deploys, /images?service=,
+  /migrations?service=&from=&to= (applied release migrations between two tags) are open.
 - Postgres: services connect as `app_rw` (migration 0004, APP_DB_PASSWORD), admin user only for
   migrations/deployer/seed. `reserved_connections=5` for `monitoring`. Pools recycle connections
   after DB_POOL_MAX_QUERIES (2000). App containers have `memswap_limit` = memory limit (no swap).
@@ -148,7 +154,7 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 - Compose project `incident-lab-chaos` (docker-compose.chaos.yml, run via the Makefile which sets
   MAIN_PROJECT), so Alloy/cAdvisor never see it. 127.0.0.1:8090, header `X-Chaos-Token`
   (CHAOS_TOKEN). Own socket proxy (list/inspect, start/stop/restart/kill/pause/unpause only), own
-  volume (SQLite: runs with a frozen scenario snapshot, baseline env). Joins `backend` (external).
+  volume (SQLite: runs with a frozen scenario snapshot, baseline env). Joins `backend` and `control` (external).
 - API: GET /scenarios[/{id}], POST /scenarios/{id}/inject -> run_id, GET /runs/{id}, POST /reset.
 - Steps: set_fault_flag (reapply after restarts), deploy, config, scale (via deployer, actor
   ci-pipeline), feature_flag, provider_config, docker (stop/pause/kill), sql_session (held
@@ -167,6 +173,24 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 - drill-done asks outcome + diagnosis before revealing; time to resolve = start of the trailing
   window where resolved_when holds, minus the first non-info alert.
 - Runbooks are general (categories only): no scenario ids, flags or broken versions.
+
+## Networks and secrets (Phase 4; docs/security.md, docs/decisions/0006-responder-and-executor.md)
+- All networks are `internal: true` except `edge-gateway`, `edge-obs` (Grafana, Prometheus,
+  Alertmanager) and `edge-deployer`, which exist only to publish a 127.0.0.1 port.
+  backend: apps, postgres, redis, migrate, k6, exporters, cadvisor, node-exporter, prometheus,
+  chaos. obs: prometheus, loki, alertmanager, grafana, alloy, alert-sink. control: deployer, chaos.
+  deploy-db: deployer, postgres. deploy-docker: deployer, socket-proxy-deploy. inspect-db and
+  executor-db: postgres (+ inspector / executor). Alloy keeps its read-only socket mount.
+- Networks Postgres joins have fixed subnets from .env (`*_SUBNET`, 10.213.x); pg_hba.conf is
+  rendered from them at start (infra/postgres/hba/). Change a subnet only in .env.
+- DB roles (migration 0005): responder_read (pg_read_all_stats, inspect-db only, limit 2),
+  responder_signal (pg_signal_backend + pg_read_all_stats, executor-db only, limit 1), flag_writer
+  (feature_flags select/update, feature_flag_changes insert, executor-db only, limit 2).
+  responder_read/responder_signal may use the reserved slots (they must work when apps exhaust
+  max_connections).
+- Secrets: never in .env. `make secrets` writes secrets/host.env (host only, never mounted) and
+  secrets/<container>.env (compose `env_file:`), each with only what that container needs.
+  Host scripts read secrets/host.env. Changing a DB password later also needs ALTER ROLE.
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

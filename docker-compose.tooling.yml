@@ -1,10 +1,11 @@
 # Tooling that changes the system: the deployer and its Docker socket proxy (Phase 3).
-# Published on 127.0.0.1 only. See docs/decisions/0003-deployer.md.
+# Published on 127.0.0.1 only. See docs/decisions/0003-deployer.md and docs/security.md.
+# Write endpoints need X-Deployer-Token (DEPLOYER_WRITE_TOKEN: chaos, executor, host make deploy).
 
 services:
   # Docker API for the deployer, limited to the calls it needs (regex per method). No exec,
   # no image pulls/builds, no volumes/networks changes, no bind mounts.
-  deployer-docker-proxy:
+  socket-proxy-deploy:
     image: wollomatic/socket-proxy:1.14.0
     restart: unless-stopped
     command:
@@ -13,13 +14,13 @@ services:
       - -listenip=0.0.0.0
       - -allowfrom=deployer
       - -allowbindmountfrom=/nonexistent
-      - -allowGET=^(/v[0-9.]+)?/(_ping|containers/json|containers/[a-zA-Z0-9_.-]+/(json|archive)|images/.+/json)$$
+      - -allowGET=^(/v[0-9.]+)?/(_ping|containers/json|containers/[a-zA-Z0-9_.-]+/(json|archive)|images/json|images/.+/json)$$
       - -allowPOST=^(/v[0-9.]+)?/containers/(create|[a-zA-Z0-9_.-]+/(start|stop|rename))$$
       - -allowDELETE=^(/v[0-9.]+)?/containers/[a-zA-Z0-9_.-]+$$
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
-      - deployer-docker
+      - deploy-docker
     # The socket is root:docker 0660. uid 0 with every capability dropped can open it as its
     # owner and do nothing else (read-only filesystem, no-new-privileges).
     user: "0:0"
@@ -35,20 +36,22 @@ services:
       args:
         SERVICE_VERSION: 1.0.0
     restart: unless-stopped
+    # ADMIN_DATABASE_URL (admin role: release migrations need DDL; superuser slots keep it working
+    # when apps exhaust max_connections) and DEPLOYER_WRITE_TOKEN.
+    env_file: [secrets/deployer.env]
     environment:
-      DOCKER_URL: http://deployer-docker-proxy:2375
+      DOCKER_URL: http://socket-proxy-deploy:2375
       COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:?set in .env}
-      # Admin role: release migrations need DDL; superuser slots keep it working when apps
-      # exhaust max_connections.
-      ADMIN_DATABASE_URL: postgresql://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
     volumes:
       - deployer_data:/data
     ports:
       - "127.0.0.1:${DEPLOYER_PORT:-8091}:8000"
+    # control: its API for chaos (and the executor); deploy-db: Postgres; deploy-docker: its proxy.
     networks:
-      - backend
-      - edge
-      - deployer-docker
+      - control
+      - deploy-db
+      - deploy-docker
+      - edge-deployer
     healthcheck:
       test:
         - CMD
@@ -60,7 +63,7 @@ services:
       retries: 10
       start_period: 10s
     depends_on:
-      deployer-docker-proxy:
+      socket-proxy-deploy:
         condition: service_started
       postgres:
         condition: service_healthy
@@ -69,7 +72,14 @@ volumes:
   deployer_data:
 
 networks:
-  # Only the deployer and its proxy.
-  deployer-docker:
+  # Clients of the deployer API: chaos (Phase 4: the executor, and read-gateway for /changes).
+  control:
     driver: bridge
     internal: true
+  # Only the deployer and its proxy.
+  deploy-docker:
+    driver: bridge
+    internal: true
+  # Publishes the deployer on 127.0.0.1 only (make deploy, make deploys).
+  edge-deployer:
+    driver: bridge

@@ -1,17 +1,19 @@
 # Observability stack, layered on docker-compose.yml (the Makefile always passes both files).
-# Only Grafana (3000), Prometheus (9090) and Alertmanager (9093) are published, on 127.0.0.1.
+# Only Grafana (3000), Prometheus (9090) and Alertmanager (9093) are published, on 127.0.0.1,
+# through edge-obs. Network "obs" joins the stack; Prometheus and the exporters scrape over backend.
 
 x-obs-defaults: &obs-defaults
+  restart: unless-stopped
+  networks:
+    - obs
+
+# Scraped by Prometheus over backend.
+x-exporter-defaults: &exporter-defaults
   restart: unless-stopped
   networks:
     - backend
 
 services:
-  # Expose the monitoring password to the existing migrate service (creates the role).
-  migrate:
-    environment:
-      MONITORING_PASSWORD: ${MONITORING_PASSWORD:?set in .env}
-
   prometheus:
     <<: *obs-defaults
     image: prom/prometheus:v3.16.0
@@ -24,7 +26,7 @@ services:
       - prometheus_data:/prometheus
     ports:
       - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
-    networks: [backend, edge]
+    networks: [backend, obs, edge-obs]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
       interval: 5s
@@ -42,7 +44,7 @@ services:
       - alertmanager_data:/alertmanager
     ports:
       - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
-    networks: [backend, edge]
+    networks: [obs, edge-obs]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:9093/-/ready"]
       interval: 5s
@@ -95,9 +97,9 @@ services:
   grafana:
     <<: *obs-defaults
     image: grafana/grafana:13.3.2
+    env_file: [secrets/grafana.env]
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
@@ -109,7 +111,7 @@ services:
       - grafana_data:/var/lib/grafana
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
-    networks: [backend, edge]
+    networks: [obs, edge-obs]
     depends_on: [prometheus, loki, alertmanager]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
@@ -118,7 +120,7 @@ services:
       retries: 20
 
   cadvisor:
-    <<: *obs-defaults
+    <<: *exporter-defaults
     image: ghcr.io/google/cadvisor:v0.61.1
     privileged: true
     devices:
@@ -137,16 +139,15 @@ services:
       - /dev/disk/:/dev/disk:ro
 
   postgres-exporter:
-    <<: *obs-defaults
+    <<: *exporter-defaults
     image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
-    environment:
-      DATA_SOURCE_NAME: postgresql://monitoring:${MONITORING_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+    env_file: [secrets/postgres-exporter.env]
     depends_on:
       migrate:
         condition: service_completed_successfully
 
   redis-exporter:
-    <<: *obs-defaults
+    <<: *exporter-defaults
     image: oliver006/redis_exporter:v1.99.0-alpine
     environment:
       REDIS_ADDR: redis://redis:6379
@@ -158,7 +159,7 @@ services:
         condition: service_healthy
 
   node-exporter:
-    <<: *obs-defaults
+    <<: *exporter-defaults
     image: prom/node-exporter:v1.13.1
     command:
       - --path.rootfs=/host
@@ -171,3 +172,12 @@ volumes:
   alertmanager_data:
   loki_data:
   grafana_data:
+
+networks:
+  # Prometheus, Loki, Alertmanager, Grafana, Alloy, alert-sink (Phase 4: read-gateway).
+  obs:
+    driver: bridge
+    internal: true
+  # Publishes Grafana, Prometheus and Alertmanager on 127.0.0.1 only.
+  edge-obs:
+    driver: bridge

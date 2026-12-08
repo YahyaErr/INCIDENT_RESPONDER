@@ -7,7 +7,7 @@ read them. Design: docs/decisions/0005-chaos-injector.md.
 - Separate compose project `incident-lab-chaos` (`docker-compose.chaos.yml`), started by
   `make up`. Alloy and cAdvisor only collect the main project, so the injector never appears in
   Loki or Prometheus.
-- API on 127.0.0.1:8090, header `X-Chaos-Token` (= `CHAOS_TOKEN` in .env):
+- API on 127.0.0.1:8090, header `X-Chaos-Token` (= `CHAOS_TOKEN` in secrets/host.env):
   `GET /scenarios`, `GET /scenarios/{id}`, `POST /scenarios/{id}/inject` -> `run_id`,
   `GET /runs/{run_id}`, `POST /reset`.
 - Make: `make scenarios`, `make inject id=S03`, `make soft-reset`, `make verify-scenario id=S03`,

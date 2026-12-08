@@ -6,7 +6,7 @@
 #   LEAK_WINDOW=24h ./scripts/check-no-leaks.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-set -a; . ./.env; set +a
+set -a; . ./.env; . ./secrets/host.env; set +a
 
 export LEAK_WINDOW="${LEAK_WINDOW:-24h}"
 exec python3 - <<'PY'

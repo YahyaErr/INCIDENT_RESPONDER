@@ -38,6 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - run: cp .env.example .env
+      - run: python3 scripts/gen-secrets.py
       - run: docker compose -f docker-compose.yml config -q
       - run: docker compose -f docker-compose.yml -f docker-compose.observability.yml config -q
       - run: docker compose -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.tooling.yml config -q

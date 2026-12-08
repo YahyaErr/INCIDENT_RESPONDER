@@ -4,14 +4,22 @@ POST /deploy  {service, tag, actor, message}         recreate the service on a n
 POST /config  {service, key, value, actor, message}  change one env value, recreate
 POST /scale   {service, replicas, actor, message}    add/remove replicas
 GET  /deploys?service=&since=                        deploys, config, scaling + feature flags
+GET  /images?service=                                release tags available locally
+GET  /migrations?service=&from=&to=                  release migrations applied between two tags
+
+Write endpoints (POST) require header X-Deployer-Token = DEPLOYER_WRITE_TOKEN; only the chaos
+injector, the executor and the host's `make deploy` hold it. GET endpoints are open to whoever
+can reach the deployer (control network, 127.0.0.1).
 """
 
 import asyncio
+import hmac
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 
 import asyncpg
-from fastapi import HTTPException
+from fastapi import Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from common.app import create_app
@@ -28,6 +36,7 @@ class Settings(BaseServiceSettings):
     admin_database_url: str = ""
     data_dir: str = "/data"
     health_timeout: float = 60.0
+    deployer_write_token: str = ""
 
 
 SERVICES = {"gateway", "orders", "inventory", "payments", "notifier", "mock-provider"}
@@ -35,9 +44,18 @@ SERVICES = {"gateway", "orders", "inventory", "payments", "notifier", "mock-prov
 SCALABLE = SERVICES - {"gateway"}
 MIGRATIONS_DIR = "/app/migrations"
 
+TAG = re.compile(r"^\d+\.\d+\.\d+$")
+
 settings = Settings()
 log = get_logger("deployer")
 _lock = asyncio.Lock()
+
+
+def require_write_token(x_deployer_token: str = Header(default="")) -> None:
+    """POST endpoints only. Without a configured token every write is refused."""
+    want = settings.deployer_write_token
+    if not want or not hmac.compare_digest(x_deployer_token.encode(), want.encode()):
+        raise HTTPException(401, "missing or invalid X-Deployer-Token")
 
 
 class DeployIn(BaseModel):
@@ -181,7 +199,7 @@ async def _run(kind: str, service: str, actor: str, message: str, fields: dict, 
     return row
 
 
-@app.post("/deploy")
+@app.post("/deploy", dependencies=[Depends(require_write_token)])
 async def deploy(body: DeployIn):
     async with _lock:
         containers = await _service_containers(body.service)
@@ -199,7 +217,7 @@ async def deploy(body: DeployIn):
         return await _run("deploy", body.service, body.actor, message, fields, work)
 
 
-@app.post("/config")
+@app.post("/config", dependencies=[Depends(require_write_token)])
 async def config(body: ConfigIn):
     async with _lock:
         containers = await _service_containers(body.service)
@@ -220,7 +238,7 @@ async def config(body: ConfigIn):
         return await _run("config", body.service, body.actor, message, fields, work)
 
 
-@app.post("/scale")
+@app.post("/scale", dependencies=[Depends(require_write_token)])
 async def scale(body: ScaleIn):
     if body.service not in SCALABLE:
         raise HTTPException(400, f"{body.service} cannot be scaled")
@@ -302,3 +320,55 @@ async def deploys(service: str | None = None, since: str | None = None):
         notes.append(f"feature flag history unavailable: {exc!r}")
     items.sort(key=lambda x: x["time"], reverse=True)
     return {"changes": items, "notes": notes}
+
+
+@app.get("/images")
+async def images(service: str):
+    """Release tags of a service's image that exist locally (a rollback target must be one)."""
+    if service not in SERVICES:
+        raise HTTPException(400, f"unknown service {service!r}; one of {sorted(SERVICES)}")
+    repo = f"{settings.image_prefix}/{service}"
+    found = await _docker().images(repo)
+    tags = sorted(
+        {
+            ref.split(":", 1)[1]
+            for img in found
+            for ref in img.get("RepoTags") or []
+            if ref.startswith(f"{repo}:") and TAG.match(ref.split(":", 1)[1])
+        },
+        key=_version,
+    )
+    return {"service": service, "tags": tags}
+
+
+@app.get("/migrations")
+async def migrations(service: str, from_: str = Query(alias="from"), to: str = Query()) -> dict:
+    """Release migrations of `service` applied to the database for releases in (lower, upper] of
+    the two tags. Non-empty for a rollback means it would run against a schema it does not know
+    (a rollback never undoes a migration). Source: schema_migrations (what was really applied)."""
+    if service not in SERVICES:
+        raise HTTPException(400, f"unknown service {service!r}; one of {sorted(SERVICES)}")
+    if not (TAG.match(from_) and TAG.match(to)):
+        raise HTTPException(400, "from and to must be x.y.z tags")
+    lo, hi = sorted((_version(from_), _version(to)))
+    conn = await asyncpg.connect(settings.admin_database_url, timeout=5)
+    try:
+        rows = await conn.fetch(
+            "select version, applied_at from schema_migrations where version like $1"
+            " order by applied_at",
+            f"{service}/%",
+        )
+    finally:
+        await conn.close()
+    found = []
+    for r in rows:
+        parts = r["version"].split("/")
+        if len(parts) == 3 and TAG.match(parts[1]) and lo < _version(parts[1]) <= hi:
+            found.append(
+                {
+                    "version": r["version"],
+                    "release": parts[1],
+                    "applied_at": r["applied_at"].isoformat(timespec="seconds"),
+                }
+            )
+    return {"service": service, "from": from_, "to": to, "migrations": found}

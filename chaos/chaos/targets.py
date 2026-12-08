@@ -24,6 +24,7 @@ class Settings:
     project: str = os.environ.get("COMPOSE_PROJECT", "incident-responder")
     docker_url: str = os.environ.get("DOCKER_URL", "http://chaos-docker-proxy:2375")
     deployer_url: str = os.environ.get("DEPLOYER_URL", "http://deployer:8000")
+    deployer_write_token: str = os.environ.get("DEPLOYER_WRITE_TOKEN", "")
     prometheus_url: str = os.environ.get("PROMETHEUS_URL", "http://prometheus:9090")
     redis_url: str = os.environ.get("REDIS_URL", "redis://redis:6379/0")
     admin_database_url: str = os.environ.get("ADMIN_DATABASE_URL", "")
@@ -82,8 +83,10 @@ class Control:
 
 
 class Deployer:
-    def __init__(self, base_url: str) -> None:
-        self.http = httpx.AsyncClient(base_url=base_url, timeout=400.0)
+    def __init__(self, base_url: str, write_token: str) -> None:
+        self.http = httpx.AsyncClient(
+            base_url=base_url, timeout=400.0, headers={"X-Deployer-Token": write_token}
+        )
 
     async def _post(self, path: str, body: dict) -> dict:
         r = await self.http.post(path, json={**body, "actor": ACTOR})
@@ -144,7 +147,7 @@ class Targets:
         return cls(
             settings=settings,
             control=Control(settings.control_token),
-            deployer=Deployer(settings.deployer_url),
+            deployer=Deployer(settings.deployer_url, settings.deployer_write_token),
             docker=Docker(settings.docker_url, settings.project),
             redis=aioredis.from_url(settings.redis_url, decode_responses=True),
             prometheus=httpx.AsyncClient(base_url=settings.prometheus_url, timeout=10.0),

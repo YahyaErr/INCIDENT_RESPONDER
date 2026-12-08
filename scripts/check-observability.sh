@@ -6,7 +6,7 @@
 #  4. one request through the gateway is found by trace_id in gateway, orders, inventory, payments
 set -uo pipefail
 cd "$(dirname "$0")/.."
-set -a; . ./.env; set +a
+set -a; . ./.env; . ./secrets/host.env; set +a
 PROM="http://127.0.0.1:${PROMETHEUS_PORT:-9090}"
 GRAFANA="http://127.0.0.1:${GRAFANA_PORT:-3000}"
 GATEWAY="http://127.0.0.1:${GATEWAY_PORT:-8080}"
