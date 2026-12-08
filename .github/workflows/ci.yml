@@ -42,6 +42,7 @@ jobs:
       - run: docker compose -f docker-compose.yml config -q
       - run: docker compose -f docker-compose.yml -f docker-compose.observability.yml config -q
       - run: docker compose -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.tooling.yml config -q
+      - run: docker compose -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.tooling.yml -f docker-compose.responder.yml config -q
       - run: MAIN_PROJECT=incident-responder docker compose --env-file .env -p incident-lab-chaos -f docker-compose.chaos.yml config -q
 
   scenarios:

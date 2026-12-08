@@ -1,0 +1,69 @@
+# Responder side (Phase 4): the read gateway and the inspector (Part B); the executor and the
+# responder toolbox follow. The responder reaches ONLY read-gateway and the executor.
+# See docs/security.md and docs/decisions/0006-responder-and-executor.md.
+
+services:
+  # The responder's only read path: an nginx allowlist in front of Prometheus, Loki, the change
+  # history and the inspector, plus Alertmanager's webhook (POST /hooks/alerts, obs subnet only).
+  read-gateway:
+    image: nginx:1.30.8-alpine3.24
+    restart: unless-stopped
+    entrypoint: ["sh", "/etc/read-gateway/start.sh"]
+    environment:
+      OBS_SUBNET: ${OBS_SUBNET:?set in .env}
+    volumes:
+      - ./infra/read-gateway:/etc/read-gateway:ro
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - responder
+      - obs
+      - control
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Fixed read-only views of Postgres sessions and locks (role responder_read, inspect-db only).
+  # On obs so read-gateway can reach it and Prometheus can scrape it.
+  inspector:
+    image: incident-lab/inspector:1.0.0
+    build:
+      context: .
+      dockerfile: inspector/Dockerfile
+      args:
+        SERVICE_VERSION: 1.0.0
+    restart: unless-stopped
+    env_file: [secrets/inspector.env]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - inspect-db
+      - obs
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+networks:
+  # The responder, read-gateway and (Part C) the executor. Nothing else.
+  responder:
+    driver: bridge
+    internal: true

@@ -93,6 +93,8 @@ def compose(*args: str) -> list[str]:
         "docker-compose.observability.yml",
         "-f",
         "docker-compose.tooling.yml",
+        "-f",
+        "docker-compose.responder.yml",
         *args,
     ]
 

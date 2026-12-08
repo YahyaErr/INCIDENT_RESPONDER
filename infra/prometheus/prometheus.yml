@@ -43,6 +43,14 @@ scrape_configs:
       - regex: container_label_com_docker_compose_(project|service)
         action: labeldrop
 
+  # Responder-side tooling (Phase 4), scraped over obs. Not in job "services": no SLOs, no
+  # ServiceDown/ServiceRestarted for it.
+  - job_name: tooling
+    honor_labels: true
+    static_configs:
+      - targets: ["inspector:9000"]
+        labels: { service: inspector }
+
   - job_name: postgres-exporter
     static_configs:
       - targets: ["postgres-exporter:9187"]

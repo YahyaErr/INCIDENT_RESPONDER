@@ -116,6 +116,10 @@ def main() -> int:
             f"DEPLOYER_WRITE_TOKEN={s['DEPLOYER_WRITE_TOKEN']}",
         ],
         "grafana": [f"GF_SECURITY_ADMIN_PASSWORD={s['GRAFANA_ADMIN_PASSWORD']}"],
+        "inspector": [
+            f"DATABASE_URL=postgresql://responder_read:{s['RESPONDER_READ_PASSWORD']}"
+            f"@postgres:5432/{db}"
+        ],
         "postgres-exporter": [
             "DATA_SOURCE_NAME=postgresql://monitoring:"
             f"{s['MONITORING_PASSWORD']}@postgres:5432/{db}?sslmode=disable"

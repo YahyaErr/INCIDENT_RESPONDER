@@ -42,6 +42,8 @@ Only build the current phase. Don't pull later-phase work forward.
 - chaos/  chaos injector (FastAPI), scenarios/*.yaml with ground truth (Phase 3 Part C); separate
   compose project in docker-compose.chaos.yml
 - executor/  allowlisted action executor
+- inspector/  fixed read-only Postgres session/lock views (FastAPI, role responder_read)
+- infra/read-gateway/  nginx allowlist: the responder's only read path
 - agent/  LLM incident responder
 - eval/  eval harness
 - ui/  Next.js UI
@@ -68,7 +70,8 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make deploy s=<service> tag=<x.y.z> [msg=] [actor=]`, `make deploys [s=] [since=2h]`
 - `make scenarios`, `make inject id=S03` (inject only), `make soft-reset` (back to baseline)
 - `make verify-scenario id=S03`, `make verify-all`: reset, load, inject, expected alerts in time, reset
-- `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, catalog/ free of give-aways
+- `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, inspector views, catalog/ free of give-aways
+- `make check-read-gateway`: from the responder network, allowed reads 200, everything else 403
 - `make drill [id=]`: reset, load, inject a random scenario without saying which;
   `make drill-done [outcome=] [diagnosis=]`: checks resolved_when, appends eval/human_baseline.csv, reveals
 - `make eval`: placeholder (Phase 6)
@@ -191,6 +194,16 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 - Secrets: never in .env. `make secrets` writes secrets/host.env (host only, never mounted) and
   secrets/<container>.env (compose `env_file:`), each with only what that container needs.
   Host scripts read secrets/host.env. Changing a DB password later also needs ALTER ROLE.
+
+## Read gateway and inspector (Phase 4 Part B)
+- read-gateway (nginx 1.30.8, uid 101, read-only, docker-compose.responder.yml) on responder, obs,
+  control. GET only: /prom/api/v1/{query,query_range,series,labels,label/<n>/values},
+  /loki/loki/api/v1/{query,query_range,labels,label/<n>/values}, /changes (deployer /deploys),
+  /db/{sessions,sessions/detail,locks,long-transactions} (inspector). POST /hooks/alerts only from
+  OBS_SUBNET -> alert-sink (Alertmanager's webhook). Everything else 403. Each route is an exact
+  location with a fixed upstream URI; access log JSON without query strings.
+- inspector (inspector/, FastAPI) on inspect-db + obs, role responder_read, pool 1, no SQL input.
+  Prometheus job `tooling` (not `services`: no SLO alerts for it).
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

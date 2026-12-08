@@ -1,6 +1,7 @@
 # Self-documenting: every target with a "## description" comment shows up in `make help`.
 
-COMPOSE_FLAGS := --env-file .env -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.tooling.yml
+COMPOSE_FLAGS := --env-file .env -f docker-compose.yml -f docker-compose.observability.yml -f docker-compose.tooling.yml \
+                 -f docker-compose.responder.yml
 COMPOSE       := docker compose $(COMPOSE_FLAGS)
 RUFF_VERSION  := 0.17.6
 HADOLINT_IMG  := hadolint/hadolint:v2.15.1
@@ -25,7 +26,7 @@ export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
 .PHONY: help secrets build up down reset ps logs seed smoke lint load targets alerts check-obs images deploy deploys \
-        scenarios inject soft-reset verify-scenario verify-all check-no-leaks drill drill-done eval
+        scenarios inject soft-reset verify-scenario verify-all check-read-gateway check-no-leaks drill drill-done eval
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -129,6 +130,11 @@ verify-scenario: .env $(HOST_SECRETS) ## Reset, load, inject, check alerts fire 
 
 verify-all: .env $(HOST_SECRETS) ## verify-scenario for every scenario, then a summary table
 	python3 scripts/verify-scenario.py --all
+
+check-read-gateway: .env ## Read gateway allowlist: allowed reads 200, everything else 403 (from the responder network)
+	@docker run --rm --network $(MAIN_PROJECT)_responder --read-only --cap-drop ALL \
+		-v $(CURDIR)/scripts/check-read-gateway.py:/check.py:ro --entrypoint python \
+		incident-lab/inspector:1.0.0 /check.py
 
 check-no-leaks: .env $(HOST_SECRETS) ## Fail if Loki, Prometheus, deploy history or catalog/ reveal injected failures
 	./scripts/check-no-leaks.sh

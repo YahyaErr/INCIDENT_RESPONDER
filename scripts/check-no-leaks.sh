@@ -127,7 +127,33 @@ for path in ("/deploys?since=" + WINDOW, "/health"):
         report("deployer", path, json.dumps(item))
 print(f"deployer: {len(get(DEPLOYER + '/deploys?since=' + WINDOW)['changes'])} changes")
 
-# 4. Files the agent reads.
+# 4. Inspector: the database views the agent reads (sessions with query text, locks, long
+# transactions). Not published, so read from inside its container.
+import subprocess
+
+FETCH = ("import json,urllib.request\n"
+         "for p in ('/db/sessions', '/db/locks', '/db/long-transactions?min_seconds=1'):\n"
+         "    print(json.dumps(json.load(urllib.request.urlopen('http://localhost:8000' + p))))\n")
+out = subprocess.run(os.environ["COMPOSE"].split() + ["exec", "-T", "inspector", "python", "-c", FETCH],
+                     capture_output=True, text=True, timeout=60)
+if out.returncode != 0:
+    findings.append(f"inspector: could not read its views: {out.stderr.strip()[:200]}")
+apps = set()
+for line in out.stdout.splitlines():
+    body = json.loads(line)
+    report("inspector", "views", line)
+    apps |= {g["application_name"] for g in body.get("groups", [])}
+for app in sorted(apps):
+    detail = subprocess.run(
+        os.environ["COMPOSE"].split() + ["exec", "-T", "inspector", "python", "-c",
+         "import sys,urllib.parse,urllib.request; print(urllib.request.urlopen("
+         "'http://localhost:8000/db/sessions/detail?application_name='"
+         " + urllib.parse.quote(sys.argv[1])).read().decode())", app],
+        capture_output=True, text=True, timeout=60)
+    report("inspector", f"sessions/detail {app}", detail.stdout)
+print(f"inspector: sessions, locks, long transactions, detail of {len(apps)} applications")
+
+# 5. Files the agent reads.
 files = [p for p in Path("catalog").rglob("*") if p.is_file()] + [Path("docs/metrics.md")]
 for path in files:
     for n, line in enumerate(path.read_text().splitlines(), 1):

@@ -175,9 +175,13 @@ volumes:
 
 networks:
   # Prometheus, Loki, Alertmanager, Grafana, Alloy, alert-sink (Phase 4: read-gateway).
+  # Fixed subnet: read-gateway accepts POST /hooks/alerts only from it.
   obs:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: ${OBS_SUBNET:?set in .env}
   # Publishes Grafana, Prometheus and Alertmanager on 127.0.0.1 only.
   edge-obs:
     driver: bridge

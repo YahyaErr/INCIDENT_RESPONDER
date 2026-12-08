@@ -8,5 +8,6 @@ route:
 receivers:
   - name: alert-sink
     webhook_configs:
-      - url: http://alert-sink:8000/alerts
+      # Through the read gateway (Phase 5: the orchestrator behind it).
+      - url: http://read-gateway:8080/hooks/alerts
         send_resolved: true

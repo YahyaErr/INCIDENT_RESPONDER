@@ -72,3 +72,42 @@ needs, used through compose `env_file:`. On the first run it carried over the va
 - Published services have outbound internet through their edge network (as in Phase 3).
 - `local trust` in pg_hba: anyone who can `docker exec` into Postgres is superuser. That is the
   host's operator; the responder has no Docker access.
+
+## Part B: read gateway and inspector
+
+### read-gateway: nginx as an allowlist
+- Official `nginx:1.30.8-alpine3.24` (newest stable), run as uid 101 with our own config. The
+  nginx-maintained unprivileged image lagged behind (1.30.6), and the official image works as
+  non-root once pid and temp paths point at a tmpfs.
+- Every allowed path is an exact `location` with a fixed upstream URI (`proxy_pass
+  http://$upstream/api/v1/query$is_args$args`), never a prefix that forwards the client's path.
+  Matching happens on nginx's normalised URI, so `..`, `//` and `%2F` tricks end in the 403
+  catch-all. GET only (`limit_except GET`); HEAD comes with GET.
+- Upstreams are variables with Docker's resolver, so nginx starts even when an upstream is down
+  and finds a recreated container again.
+- The webhook needs a source restriction, and nginx can only match addresses, so `obs` got a fixed
+  subnet too (`OBS_SUBNET`). Alertmanager's posts arrive from it; the responder network cannot
+  post (403).
+- No metrics: an nginx exporter would be a new dependency. read-gateway is treated like the other
+  infrastructure images; its JSON access log is in Loki.
+- Query strings are not in the access log, so the responder's searches do not end up in the logs
+  everyone reads (and cannot trip `make check-no-leaks`). Refused requests are in the error log
+  with the full request line.
+- All Prometheus reads, including `ALERTS{...}` for the current alerts, go through `/query`;
+  `/api/v1/alerts`, `/rules`, `/targets` and `/status/*` are refused (they reveal configuration
+  the responder does not need). Loki returns 400 when an instant query spans more than 500 series;
+  aggregate (`sum(count_over_time(...))`).
+
+### inspector
+- FastAPI on `common.create_app` (JSON logs, metrics, build_info), the shared `common.db` helper
+  with `application_name=inspector`, pool of 1 (role limit 2). Each query runs in a read-only
+  transaction with `statement_timeout` 5s. The queries are constants; the two inputs are
+  validated (application_name pattern and length, min_seconds 1-86400) and bound as parameters.
+- On `inspect-db` and `obs`: obs lets read-gateway reach it and Prometheus scrape it (job
+  `tooling`, not `services`, so no SLO or ServiceDown alerts) without a third network. Everything
+  on obs could reach it; it is read-only.
+- `make check-no-leaks` now scans its views too (session query text is something the agent sees).
+
+### Files
+`docker-compose.responder.yml` holds the responder side (read-gateway, inspector; Parts C-E add
+the executor, its socket proxy and the responder). The Makefile, CI and verify-scenario pass it.
