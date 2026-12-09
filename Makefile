@@ -26,7 +26,7 @@ export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
 .PHONY: help secrets build up down reset ps logs seed smoke lint test load targets alerts check-obs images deploy deploys \
-        scenarios inject soft-reset verify-scenario verify-all keys approve check-read-gateway check-no-leaks drill drill-done eval
+        scenarios inject soft-reset verify-scenario verify-all keys approve responder-shell check-responder-isolation test-executor check-read-gateway check-no-leaks drill drill-done eval
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -79,8 +79,8 @@ lint: ## Run ruff, hadolint, promtool, amtool, scenario schema and executor poli
 	uv run --quiet --package executor python -m executor.policy
 	docker run --rm -v $(CURDIR)/infra/alertmanager:/etc/alertmanager:ro --entrypoint amtool $(AM_IMG) check-config /etc/alertmanager/alertmanager.yml
 
-test: ## Unit tests (pytest): executor gate, tokens, policy, audit chain, rate limits, locks
-	uv run --quiet --package executor pytest -q executor/tests
+test: ## Unit tests (pytest): executor gate, tokens, policy, audit chain, rate limits, locks, responder tools
+	uv run --quiet --package executor pytest -q executor/tests responder/tests
 
 seed: .env ## Load seed data (200 products with stock); idempotent
 	./scripts/seed-db.sh
@@ -151,14 +151,26 @@ approve: export APPROVE_APPROVER = $(approver)
 approve: .env ## Dry-run, confirm, sign: make approve action=restart incident=inc-0001 params='{"service":"orders"}' [approver=]
 	@uv run --quiet --frozen --package executor python scripts/approve.py
 
+responder-shell: .env ## Shell in the responder container (q, logs, changes, alerts, db, act)
+	$(COMPOSE) exec responder sh
+
+check-responder-isolation: .env $(HOST_SECRETS) ## From inside the responder: reads/dry runs work, everything else is blocked
+	@ips=$$(ip -4 -o addr show 2>/dev/null | awk '$$4 !~ /^127\./ {split($$4, a, "/"); print a[1]}' | tr '\n' ' '); \
+	ports=$$(ss -ltnH 2>/dev/null | awk '{n=split($$4, a, ":"); print a[n]}' | sort -un | tr '\n' ' '); \
+	$(COMPOSE) exec -T -e HOST_IPS="$$ips" -e HOST_PORTS="$$ports 22 80 443" responder sh -s < scripts/check-responder-isolation.sh
+	@python3 scripts/check-responder-env.py
+
+test-executor: .env $(HOST_SECRETS) ## Live gate test (401/403/409/422/423/429/409); asks once before signing test tokens
+	@./scripts/test-executor.sh
+
 check-no-leaks: .env $(HOST_SECRETS) ## Fail if Loki, Prometheus, deploy history or catalog/ reveal injected failures
 	./scripts/check-no-leaks.sh
 
 drill: .env $(HOST_SECRETS) ## Start a drill: reset, load, inject a random scenario (not shown) [id=S06] (docs/drills.md)
 	@python3 scripts/drill.py start $(id)
 
-drill-done: .env $(HOST_SECRETS) ## Finish a drill: check recovery, record eval/human_baseline.csv, reveal the answer
-	@outcome="$(outcome)" diagnosis="$(diagnosis)" python3 scripts/drill.py done
+drill-done: .env $(HOST_SECRETS) ## Finish a drill: check recovery, record eval/human_baseline.csv (record=0: don't), reveal the answer
+	@outcome="$(outcome)" diagnosis="$(diagnosis)" record="$(record)" python3 scripts/drill.py done
 
 eval: ## Run the eval harness (placeholder)
 	@echo "Not implemented yet - Phase 6"

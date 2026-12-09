@@ -27,6 +27,23 @@ The chaos injector (127.0.0.1:8090, separate compose project) breaks things on d
 Practice incidents: `make drill`, then `make drill-done` (docs/drills.md). `make check-no-leaks`
 checks that nothing the responder sees gives the answer away.
 
+## Responder and executor (Phase 4)
+The responder works in a locked-down container (`make responder-shell`) that reaches only the read
+gateway (Prometheus, Loki, change history, database sessions: `q`, `logs`, `changes`, `alerts`,
+`db`) and the action executor (`act`). Every change needs a human approval:
+
+```
+make keys                          # once: approver key pair (private key stays on the host)
+act rollback '{"service":"payments","tag":"1.0.0"}' --incident inc-0001 --dry-run   # in the responder
+make approve action=rollback incident=inc-0001 params='{"service":"payments","tag":"1.0.0"}'
+act rollback '{"service":"payments","tag":"1.0.0"}' --incident inc-0001 --token <token>
+```
+
+The executor (127.0.0.1:8092 for debugging and `make approve` only) checks the token, the exact
+params, single use, `catalog/policy.yaml`, rate limits, a per-service lock and live preconditions,
+and audits every attempt. `make check-responder-isolation` and `make test-executor` prove it;
+docs/security.md has who can reach what.
+
 ## Quick start
 ```
 cp .env.example .env
@@ -34,7 +51,9 @@ make up      # creates secrets/ (make secrets), builds + starts everything, wait
 make smoke   # end-to-end check (needs curl + python3)
 make load RATE=20 DURATION=3m
 make check-obs  # metrics, logs and tracing end to end
+make keys    # approver key pair for executor tokens
+make test    # unit tests
 make help    # all commands
 ```
 
-Status: Phase 3
+Status: Phase 4

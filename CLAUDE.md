@@ -17,7 +17,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 1. Services  <- done
 2. Observability  <- done
 3. Chaos + deployer  <- done
-4. Executor + safety
+4. Executor + safety  <- done
 5. Agent v1
 6. Eval
 7. Agent v2 + 40 scenarios
@@ -46,6 +46,7 @@ Only build the current phase. Don't pull later-phase work forward.
   rate limits, pg_terminate protections)
 - inspector/  fixed read-only Postgres session/lock views (FastAPI, role responder_read)
 - infra/read-gateway/  nginx allowlist: the responder's only read path
+- responder/  the responder container: tools.py (q, logs, changes, alerts, db, act), tests/
 - agent/  LLM incident responder
 - eval/  eval harness
 - ui/  Next.js UI
@@ -77,6 +78,10 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make verify-scenario id=S03`, `make verify-all`: reset, load, inject, expected alerts in time, reset
 - `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, inspector views, catalog/ free of give-aways
 - `make check-read-gateway`: from the responder network, allowed reads 200, everything else 403
+- `make responder-shell`: shell in the responder container; `make check-responder-isolation`: from
+  inside it, reads and dry runs work and everything else is blocked (+ config/env checked from the
+  host); `make test-executor`: live gate test (401/403/409/422/423/429, rollback across a
+  migration 409), asks once on the terminal before signing its test tokens
 - `make keys [force=1]`: approver Ed25519 key pair (secrets/approver/approver.key host only;
   secrets/approver/public/approver.pub mounted into the executor); force=1 rotates
 - `make approve action=<a> incident=<id> params='<json>' [approver=]`: executor dry run, summary,
@@ -195,8 +200,9 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   control: deployer, chaos, read-gateway, executor. deploy-db: deployer, postgres. deploy-docker:
   deployer, socket-proxy-deploy. inspect-db: postgres, inspector. executor-db: postgres, executor.
   exec-docker: executor, socket-proxy-exec. exec-metrics: executor, prometheus. responder:
-  read-gateway, executor (Part E: responder). edge-executor publishes 127.0.0.1:8092 (debugging
-  and make approve only). Alloy keeps its read-only socket mount.
+  read-gateway, executor, responder (bridge option inhibit_ipv4: the host has no address on it, so
+  host services on 0.0.0.0 are unreachable from the responder). edge-executor publishes
+  127.0.0.1:8092 (debugging and make approve only). Alloy keeps its read-only socket mount.
 - Networks Postgres joins have fixed subnets from .env (`*_SUBNET`, 10.213.x); pg_hba.conf is
   rendered from them at start (infra/postgres/hba/). Change a subnet only in .env.
 - DB roles (migration 0005): responder_read (pg_read_all_stats, inspect-db only, limit 2),
@@ -241,6 +247,19 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   keep sum(replicas x DB_POOL_MAX) within it unless they lower the total.
 - Incident ids are visible to the agent (audit lines, deploy messages): use neutral ids
   (inc-0001), never scenario ids.
+
+## Responder (Phase 4 Part E; responder/README.md)
+- The responder = the container the incident responder works in (a person now; the agent's tools
+  in Phase 5). Image incident-lab/responder (python alpine, stdlib only), uid 10002, read_only,
+  cap_drop ALL, no-new-privileges, init, ONLY the responder network, no volumes, no ports, env
+  only READ_GATEWAY_URL, EXECUTOR_URL, RESPONDER_ID. Reaches read-gateway and the executor only.
+- Tools (symlinks to responder/tools.py): `q '<promql>' [window]`, `logs '<logql>' [window]`,
+  `changes [window]`, `alerts` (Prometheus ALERTS; the Alertmanager API is not reachable),
+  `db sessions|detail <app>|locks|long-tx [s]`, `act <action> '<json>' --incident <id>
+  --dry-run|--token <t>` (after a dry run prints the exact `make approve` command).
+- Never give it Docker, secrets, volumes or another network. Approvals happen on the host only.
+- Drills run by a non-human responder: `make drill-done record=0` checks resolved_when without
+  appending to eval/human_baseline.csv.
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

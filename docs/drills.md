@@ -17,6 +17,9 @@ make drill-done       # asks your outcome + diagnosis, checks recovery, records,
 - `make drill-done` asks two questions before revealing anything: your outcome (`resolve`,
   `mitigate_and_escalate` or `escalate_only`) and a one-line diagnosis (service + cause). Pass
   them as `make drill-done outcome=resolve diagnosis="..."` to skip the prompts.
+- `make drill-done record=0` checks and reveals without appending to eval/human_baseline.csv: use it
+  when the responder is not a human working alone (for example the Phase 4 responder-container
+  drills), so the human baseline stays human.
 - It then checks the scenario's recovery condition (`resolved_when`: a PromQL condition that must
   hold for some minutes), computes the time to resolve from the first non-info alert, appends a
   row to eval/human_baseline.csv, stops the load and prints the ground truth, the expected

@@ -219,3 +219,38 @@ the executor, its socket proxy and the responder). The Makefile, CI and verify-s
   is refused (401 signature); refused dry runs (postgres restart 422, same-tag rollback 409) end
   without a prompt; bad input exits 2; with no terminal, the summary is shown and no token is
   issued. A real approval needs the human at the prompt.
+
+## Part E: responder container, isolation check, live gate test
+
+- **Image**: python 3.12 alpine with one stdlib-only file (`responder/tools.py`); the six commands
+  are symlinks dispatching on argv[0]. No curl/jq, no pip at runtime, ~74 MB. Non-root (10002),
+  read-only, no capabilities, no-new-privileges, `init: true` with an idle `sleep` so
+  `make responder-shell` can exec into it.
+- **alerts** reads Prometheus `ALERTS`/`ALERTS_FOR_STATE` through the gateway: the Alertmanager API
+  stays unreachable (silences are a write).
+- **act** prints the exact `make approve ...` line (shell-quoted with shlex) after a dry run, and
+  the `act ... --token <token>` line to use next. Exit status non-zero on any refusal.
+- **Host reachability**: internal networks still give the host an address on the bridge; a host
+  service on 0.0.0.0 was reachable from the responder. Fixed with `inhibit_ipv4` on the
+  `responder` network (security.md, "Internal networks and the host"). The isolation check now
+  probes every host address x every host listening port.
+- **Isolation check split**: the script runs inside the responder; the host part checks its Docker
+  config and compares its env with the real secret values, which must never be sent into it.
+  Probes run in parallel (unknown names take seconds to fail on an internal network).
+- **test-executor tokens**: cases like an expired token, a token for an unknown service or for a
+  rollback the dry run refuses cannot come from `make approve` (it refuses to sign a refused dry
+  run). `make test-executor` lists the test tokens it needs and asks the human once on
+  `/dev/tty`, signs them with the approver key for `test-executor-<time>`, logs their jtis, and
+  makes every call from inside the responder against the production executor. One approval per
+  run keeps the human in the loop while testing the real gate; a separate test executor with its
+  own key was the alternative and would not test the production instance.
+- **Drills by a non-human responder** use `make drill-done record=0`: resolved_when is checked and
+  printed, eval/human_baseline.csv is left to humans.
+
+### Regression found by verify-all: S13 depended on machine speed
+verify-all passed 16/17. S13's slow inventory release (N+1 queries) reached p95 0.098s on this
+host after it was freed of other workloads (0.185s when tuned in Phase 3), under the 0.15s SLO, so
+HighLatencyP95 never fired. Not caused by Phase 4. The 1.0.1 prefetch now runs each related
+product's reads on its own connection and transaction (a common unit-of-work-per-item N+1):
+p95 ~0.33s, alert at 4:00 (limit 6m). The slowdown is still real database work, so it scales with
+machine speed; the margin is now 2x the SLO instead of 1.2x.

@@ -9,9 +9,8 @@ action. Two layers enforce it and neither is trusted alone:
 2. **Networks and narrow permissions**: internal Docker networks, per-path socket proxies,
    Postgres roles tied to one network each by pg_hba, one secrets file per container.
 
-Status: Phase 4 Part D (networks, roles, deployer write token, secrets, read gateway,
-inspector, executor and its socket proxy, approver keys and `make approve`). The responder container is added in Part E; its rows
-are marked (planned).
+Status: Phase 4 complete (networks, roles, deployer write token, secrets, read gateway,
+inspector, executor and its socket proxy, approver keys and `make approve`, responder container).
 
 ## Networks
 
@@ -22,7 +21,7 @@ exist only so Docker can publish a port on 127.0.0.1 (it cannot publish from an 
 |---|---|---|
 | backend | gateway, orders, inventory, payments, notifier, mock-provider, postgres, redis, migrate, k6, postgres-exporter, redis-exporter, cadvisor, node-exporter, prometheus, chaos | the application; Prometheus scrapes here |
 | obs | prometheus, loki, alertmanager, grafana, alloy, alert-sink, read-gateway, inspector | observability stack; fixed subnet (`OBS_SUBNET`) for the webhook rule |
-| responder | read-gateway, executor (planned: responder) | the responder's only network |
+| responder | read-gateway, executor, responder | the responder's only network; no host address (`inhibit_ipv4`) |
 | control | deployer, chaos, read-gateway, executor | clients of the deployer API |
 | deploy-db | deployer, postgres | release migrations, flag history |
 | deploy-docker | deployer, socket-proxy-deploy | the deployer's Docker API |
@@ -59,13 +58,15 @@ even resolve).
 | read-gateway | - | - | - | allowlisted reads | Loki reads; alert-sink (webhook) | GET /deploys only | (no route configured) | - | - |
 | inspector | - | yes, as responder_read (inspect-db) | - | yes (obs) | yes (obs) | - | - | - | - |
 | executor | - | yes, as responder_signal / flag_writer (executor-db) | - | - | - | yes (control, write token) | self | socket-proxy-exec | yes (edge-executor) |
-| responder network | - | - | - | - | - | - | :8092 (and :9000 metrics) | - | - |
+| responder (container) | - | - | - | via read-gateway (allowlisted reads) | Loki via read-gateway | changes via read-gateway | :8092 (and :9000 metrics) | - | - |
 
 Published ports have outbound internet through their edge network; this was already true in
 Phase 3 and is accepted for a local sandbox.
 
-Last row: probed from a throwaway container on the `responder` network: only `read-gateway` and
-`executor` resolve. Everything the responder reads goes through the read gateway; everything it
+Last row: `make check-responder-isolation`, from inside the responder: only `read-gateway` and
+`executor` resolve; 31 other service:port pairs (every app on 8000 and 9001, Postgres, Redis,
+Prometheus, Loki, Alertmanager, Grafana, the deployer, chaos, every socket proxy), the internet,
+and the host (every host address x every port the host listens on) are unreachable. Everything the responder reads goes through the read gateway; everything it
 changes goes through the executor's gate. The executor's metrics port (9000) is reachable there
 too: it exposes only `executor_actions_total` and the common process metrics, less than
 `GET /audit`, which the responder may read anyway.
@@ -176,3 +177,30 @@ no-new-privileges; writable only `/data` (audit volume).
 - The private key is unencrypted and protected by file permissions (host account = approver). A
   passphrase would add a prompt per approval; anyone with the host account can approve anyway.
 - The approval prompt is the human control: no script, agent or pipe may answer it.
+
+## Responder container
+
+| Property | Value |
+|---|---|
+| Image | `incident-lab/responder:1.0.0` (python 3.12 alpine, stdlib tools only, ~74 MB) |
+| User | 10002, not root; `read_only`, `cap_drop: ALL`, `no-new-privileges`, `init` |
+| Networks | `responder` only; no volumes, no ports, no Docker socket |
+| Environment | `READ_GATEWAY_URL`, `EXECUTOR_URL`, `RESPONDER_ID` (plus the base image's PATH, LANG, PYTHON_*) |
+| Can | read through read-gateway; call the executor (dry runs; real calls with a human's token) |
+
+`make check-responder-isolation` runs a script inside it (reads and dry runs work; socket absent;
+services, internet and host unreachable; writes/admin through the gateway 403; act without or
+with a bad token 401; no secret-like env names; uid, read-only filesystem, no capabilities,
+no-new-privileges) and checks from the host its Docker config and that none of the secret
+values in `secrets/host.env` or the private key appear in its environment (values never enter
+the container).
+
+### Internal networks and the host
+An `internal: true` network has no route out, but Docker still gives the host an address on the
+bridge, so a container can reach host services listening on `0.0.0.0` through it (found during
+Part E: a host process on 0.0.0.0:11200 answered from the responder). The `responder` network
+therefore sets `com.docker.network.bridge.inhibit_ipv4: "true"`: the host has no address on it
+and every host address and listening port is unreachable (checked). The other internal networks
+(backend, obs, control, ...) still have a host address; their members are trusted components, but
+any host service bound to 0.0.0.0 is reachable from them. Changing a network's options needs the
+network recreated (`make down && make up`).

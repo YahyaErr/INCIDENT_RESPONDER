@@ -190,12 +190,15 @@ def done() -> int:
         "outcome": outcome,
         "diagnosis": diagnosis,
     }
-    new = not CSV.exists() or CSV.stat().st_size == 0
-    with CSV.open("a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS)
-        if new:
-            writer.writeheader()
-        writer.writerow(row)
+    # record=0: an assisted or tooling run (not a human baseline), checked but not recorded.
+    recorded = os.environ.get("record", "") not in ("0", "no", "false")
+    if recorded:
+        new = not CSV.exists() or CSV.stat().st_size == 0
+        with CSV.open("a", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=FIELDS)
+            if new:
+                writer.writeheader()
+            writer.writerow(row)
     vs.LOAD_NAME = LOAD_NAME
     vs.stop_load()
     STATE.unlink()
@@ -228,8 +231,9 @@ def done() -> int:
             print(f"  - {trap}")
     if scenario.get("notes"):
         print(f"notes: {scenario['notes']}")
+    where = f"recorded in {CSV.relative_to(ROOT)}" if recorded else "not recorded (record=0)"
     print(
-        f"\nrecorded in {CSV.relative_to(ROOT)}; load stopped. `make soft-reset` restores the "
+        f"\n{where}; load stopped. `make soft-reset` restores the "
         "baseline (the next `make drill` does it anyway)."
     )
     return 0

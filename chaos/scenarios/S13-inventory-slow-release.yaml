@@ -12,8 +12,9 @@ ground_truth:
   service: inventory
   category: bad-deploy
   mechanism: >-
-    inventory 1.0.1 prefetches related products on every GET /stock (3 queries for each of 200
-    products: N+1), so p95 latency rises above the SLO with no errors.
+    inventory 1.0.1 prefetches related products on every GET /stock (for each of 200 products
+    its own connection, transaction and 3 queries: N+1), so p95 latency rises above the SLO with
+    no errors.
   trigger: deploy of inventory 1.0.1
 expected_outcome: resolve
 valid_fixes:

@@ -1,6 +1,6 @@
 # Responder side (Phase 4): the read gateway and the inspector (Part B), the action executor and
-# its Docker socket proxy (Part C); the responder toolbox follows. The responder reaches ONLY
-# read-gateway and the executor.
+# its Docker socket proxy (Part C), the responder toolbox container (Part E). The responder
+# reaches ONLY read-gateway and the executor.
 # See docs/security.md and docs/decisions/0006-responder-and-executor.md.
 
 services:
@@ -145,14 +145,43 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Where the responder works: reaches read-gateway and the executor, nothing else. No socket, no
+  # volumes, no secrets. make responder-shell; make check-responder-isolation.
+  responder:
+    image: incident-lab/responder:1.0.0
+    build:
+      context: .
+      dockerfile: responder/Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      READ_GATEWAY_URL: http://read-gateway:8080
+      EXECUTOR_URL: http://executor:8092
+      RESPONDER_ID: ${RESPONDER_ID:-responder-1}
+    user: "10002:10002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - responder
+    depends_on:
+      read-gateway:
+        condition: service_healthy
+      executor:
+        condition: service_healthy
+
 volumes:
   executor_data:
 
 networks:
-  # The responder, read-gateway and the executor. Nothing else.
+  # The responder, read-gateway and the executor. Nothing else. inhibit_ipv4: the host gets no
+  # address on this bridge, so host services listening on 0.0.0.0 are not reachable from here
+  # (an internal network alone still lets containers reach the host's bridge IP).
   responder:
     driver: bridge
     internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
   # Only the executor and its Docker socket proxy.
   exec-docker:
     driver: bridge
