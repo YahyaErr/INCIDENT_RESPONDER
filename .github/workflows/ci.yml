@@ -60,6 +60,14 @@ jobs:
       - run: uv run --package executor python -m executor.policy
       - run: uv run --package executor pytest -q executor/tests
 
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      # The tests start a throwaway postgres:18.7-alpine3.23 container (Docker is on the runner).
+      - run: uv run --package agent pytest -q agent/tests
+
   promtool:
     runs-on: ubuntu-latest
     steps:

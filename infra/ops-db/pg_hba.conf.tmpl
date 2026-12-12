@@ -1,0 +1,7 @@
+# ops-db (incident store + LangGraph checkpoints). Rendered at start by start.sh. First match wins.
+# TYPE  DATABASE  USER    ADDRESS          METHOD
+# Inside the container (healthcheck, initdb, `compose exec ops-db psql`).
+local   all       all                      trust
+# The agent (responder container), only from the ops network.
+host    ops       agent   @OPS_SUBNET@     scram-sha-256
+host    all       all     all              reject

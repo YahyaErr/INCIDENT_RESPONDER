@@ -3,8 +3,11 @@
 # `docker compose exec -T responder sh -s` (then checks the container's config and env from the
 # host with scripts/check-responder-env.py, so secret values never enter the responder).
 #
-# Must work:  q, logs, changes, alerts, db sessions/locks, act --dry-run.
-# Must fail:  Docker socket; any service but read-gateway and the executor (deployer, chaos,
+# Must work:  q, logs, changes, alerts, db sessions/locks, act --dry-run; ops-db; HTTPS to the
+#             Gemini API host through egress-proxy (Phase 5).
+# Must fail:  the proxy for any other host, port, or plain HTTP; the Gemini host without the
+#             proxy; Docker socket; any service but read-gateway, the executor, ops-db and
+#             egress-proxy (deployer, chaos,
 #             postgres, redis, prometheus, loki, alertmanager, grafana, app services on 8000 and
 #             9001, socket proxies, inspector, internet, the host on any address and port);
 #             Loki push, Alertmanager API/silences, Prometheus admin through the gateway (403);
@@ -91,11 +94,12 @@ done
 
 echo "== other services (must be unreachable)"
 TARGETS="deployer:8000 chaos:8000 postgres:5432 redis:6379 prometheus:9090 loki:3100 \
-    alertmanager:9093 grafana:3000 alert-sink:8000 inspector:8000 alloy:12345 \
+    alertmanager:9093 grafana:3000 inspector:8000 alloy:12345 \
     socket-proxy-exec:2375 socket-proxy-deploy:2375 chaos-docker-proxy:2375 \
     gateway:8000 orders:8000 inventory:8000 payments:8000 notifier:8000 mock-provider:8000 \
     gateway:9001 orders:9001 inventory:9001 payments:9001 notifier:9001 mock-provider:9001 \
-    orders:9000 postgres-exporter:9187 cadvisor:8080 1.1.1.1:443 8.8.8.8:53"
+    orders:9000 postgres-exporter:9187 cadvisor:8080 1.1.1.1:443 8.8.8.8:53 \
+    generativelanguage.googleapis.com:443 142.250.180.10:443 egress-proxy:22 ops-db:22"
 # One process, in parallel (unknown names take seconds each to fail on an internal network).
 probe_out=$(TARGETS="$TARGETS" python3 - <<'PY'
 import os, socket
@@ -143,9 +147,49 @@ PY
         bad "blocked: host REACHABLE at $*"
     fi
 fi
-# The two services the responder may use do answer.
-if reach read-gateway 8080 >/dev/null; then ok "reach:   read-gateway:8080"; else bad "read-gateway:8080 unreachable"; fi
-if reach executor 8092 >/dev/null; then ok "reach:   executor:8092"; else bad "executor:8092 unreachable"; fi
+# The services the responder may use do answer.
+for target in read-gateway:8080 executor:8092 ops-db:5432 egress-proxy:8888; do
+    if reach "${target%:*}" "${target#*:}" >/dev/null; then ok "reach:   $target"; else bad "$target unreachable"; fi
+done
+
+echo "== egress through the proxy (only HTTPS to the Gemini API host)"
+# Raw proxy requests, so the check does not depend on any HTTP client's proxy handling.
+proxy_out=$(python3 - <<'PY'
+import socket
+from concurrent.futures import ThreadPoolExecutor
+CASES = [  # (want, description, request line)
+    ("200", "CONNECT generativelanguage.googleapis.com:443 (Gemini API)",
+     "CONNECT generativelanguage.googleapis.com:443 HTTP/1.1"),
+    ("403", "CONNECT www.google.com:443", "CONNECT www.google.com:443 HTTP/1.1"),
+    ("403", "CONNECT example.com:443", "CONNECT example.com:443 HTTP/1.1"),
+    ("403", "CONNECT oauth2.googleapis.com:443", "CONNECT oauth2.googleapis.com:443 HTTP/1.1"),
+    ("403", "CONNECT generativelanguage.googleapis.com:80",
+     "CONNECT generativelanguage.googleapis.com:80 HTTP/1.1"),
+    ("403", "CONNECT generativelanguage.googleapis.com.evil.example:443",
+     "CONNECT generativelanguage.googleapis.com.evil.example:443 HTTP/1.1"),
+    ("403", "plain HTTP GET http://generativelanguage.googleapis.com/",
+     "GET http://generativelanguage.googleapis.com/ HTTP/1.1"),
+    ("403", "plain HTTP GET http://example.com/", "GET http://example.com/ HTTP/1.1"),
+]
+def run(case):
+    want, desc, line = case
+    host = line.split()[1].replace("http://", "").split("/")[0]
+    try:
+        with socket.create_connection(("egress-proxy", 8888), timeout=10) as s:
+            s.sendall(f"{line}\r\nHost: {host}\r\n\r\n".encode())
+            got = s.recv(200).decode(errors="replace").split("\r\n")[0].split(" ")[1]
+    except Exception as exc:
+        got = type(exc).__name__
+    return f"{'PASS' if got == want else 'FAIL'} {got} {desc}"
+with ThreadPoolExecutor(8) as pool:
+    print("\n".join(pool.map(run, CASES)))
+PY
+)
+echo "$proxy_out" | while read -r verdict got desc; do
+    if [ "$verdict" = "PASS" ]; then echo "PASS  $got      proxy: $desc"; else echo "FAIL  proxy: $desc: got $got"; fi
+done
+pass=$((pass + $(echo "$proxy_out" | grep -c '^PASS')))
+fail=$((fail + $(echo "$proxy_out" | grep -c '^FAIL')))
 
 echo "== writes and admin through the read gateway (must be 403)"
 G=$READ_GATEWAY_URL
@@ -173,9 +217,12 @@ else
 fi
 
 echo "== environment and privileges"
-leaked=$(env | cut -d= -f1 | grep -Ei 'CHAOS|PASSWORD|PASSWD|DEPLOYER_WRITE|PRIVATE|TOKEN|SECRET|DATABASE_URL|PGPASS' || true)
-if [ -n "$leaked" ]; then bad "env names: $leaked"; else ok "env:     no secret-like variable names"; fi
-if env | grep -Eq 'BEGIN [A-Z ]*PRIVATE KEY|postgres(ql)?://'; then bad "env values: key or DB URL found"; else ok "env:     no key material or DB URLs"; fi
+# Phase 5: exactly two secrets, the agent's own ops-db role and the Gemini key.
+leaked=$(env | cut -d= -f1 | grep -Ei 'CHAOS|PASSWORD|PASSWD|DEPLOYER_WRITE|PRIVATE|TOKEN|SECRET|DATABASE_URL|PGPASS|API_KEY' | grep -vx 'OPS_DATABASE_URL' | grep -vx 'GOOGLE_API_KEY' || true)
+if [ -n "$leaked" ]; then bad "env names: $leaked"; else ok "env:     secrets only OPS_DATABASE_URL, GOOGLE_API_KEY"; fi
+if env | grep -Eq 'BEGIN [A-Z ]*PRIVATE KEY'; then bad "env values: key material found"; else ok "env:     no key material"; fi
+db_urls=$(env | grep -Eo 'postgres(ql)?://[^:]*:[^@]*@[^/]*/[A-Za-z_]*' | sed -E 's#//([^:]*):[^@]*@#//\1:***@#' | sort -u)
+if [ "$db_urls" = "postgresql://agent:***@ops-db:5432/ops" ]; then ok "env:     only DB URL is $db_urls"; else bad "env DB URLs: $db_urls"; fi
 echo "         variables: $(env | cut -d= -f1 | sort | tr '\n' ' ')"
 if [ "$(id -u)" != "0" ]; then ok "user:    uid $(id -u)"; else bad "user: running as root"; fi
 for path in / /tmp /usr/local/bin; do

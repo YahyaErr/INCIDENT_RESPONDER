@@ -1,13 +1,13 @@
 route:
-  receiver: alert-sink
+  receiver: orchestrator
   group_by: [alertname, service]
   group_wait: 10s
   group_interval: 1m
   repeat_interval: 1h
 
 receivers:
-  - name: alert-sink
+  - name: orchestrator
     webhook_configs:
-      # Through the read gateway (Phase 5: the orchestrator behind it).
+      # Through the read gateway to the agent's orchestrator (Phase 5).
       - url: http://read-gateway:8080/hooks/alerts
         send_resolved: true

@@ -52,26 +52,6 @@ services:
       timeout: 3s
       retries: 20
 
-  alert-sink:
-    <<: *obs-defaults
-    image: incident-lab/alert-sink:1.0.0
-    build:
-      context: .
-      dockerfile: infra/alert-sink/Dockerfile
-      args:
-        SERVICE_VERSION: 1.0.0
-    environment:
-      METRICS_PORT: "9000"
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
-      interval: 5s
-      timeout: 4s
-      retries: 10
-
   loki:
     <<: *obs-defaults
     image: grafana/loki:3.7.11
@@ -175,7 +155,7 @@ volumes:
   grafana_data:
 
 networks:
-  # Prometheus, Loki, Alertmanager, Grafana, Alloy, alert-sink (Phase 4: read-gateway).
+  # Prometheus, Loki, Alertmanager, Grafana, Alloy, read-gateway, inspector.
   # Fixed subnet: read-gateway accepts POST /hooks/alerts only from it.
   obs:
     driver: bridge

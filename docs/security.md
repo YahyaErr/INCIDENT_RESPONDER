@@ -14,14 +14,19 @@ inspector, executor and its socket proxy, approver keys and `make approve`, resp
 
 ## Networks
 
-Every network is `internal: true` (no internet, no host) except the four `edge-*` networks, which
-exist only so Docker can publish a port on 127.0.0.1 (it cannot publish from an internal network).
+Every network is `internal: true` (no internet, no host) except the five `edge-*` networks, which
+exist only so Docker can publish a port on 127.0.0.1 (it cannot publish from an internal network),
+and `egress-out`, the egress proxy's way out (Phase 5).
 
 | Network | Members | Purpose |
 |---|---|---|
 | backend | gateway, orders, inventory, payments, notifier, mock-provider, postgres, redis, migrate, k6, postgres-exporter, redis-exporter, cadvisor, node-exporter, prometheus, chaos | the application; Prometheus scrapes here |
-| obs | prometheus, loki, alertmanager, grafana, alloy, alert-sink, read-gateway, inspector | observability stack; fixed subnet (`OBS_SUBNET`) for the webhook rule |
-| responder | read-gateway, executor, responder | the responder's only network; no host address (`inhibit_ipv4`) |
+| obs | prometheus, loki, alertmanager, grafana, alloy, read-gateway, inspector | observability stack; fixed subnet (`OBS_SUBNET`) for the webhook rule |
+| responder | read-gateway, executor, responder | reads, executor calls, the alert webhook in; no host address (`inhibit_ipv4`) |
+| ops | responder, ops-db | incident store + checkpoints (later: UI backend, eval runner); fixed subnet (`OPS_SUBNET`), no host address |
+| egress | responder, egress-proxy | the responder's only way out; fixed subnet (`EGRESS_SUBNET`), no host address |
+| egress-out | egress-proxy | the proxy's route to the internet (not internal) |
+| approval | approval-gateway, responder | the proposal API, in; no host address |
 | control | deployer, chaos, read-gateway, executor | clients of the deployer API |
 | deploy-db | deployer, postgres | release migrations, flag history |
 | deploy-docker | deployer, socket-proxy-deploy | the deployer's Docker API |
@@ -34,6 +39,7 @@ exist only so Docker can publish a port on 127.0.0.1 (it cannot publish from an 
 | edge-obs | grafana, prometheus, alertmanager | 127.0.0.1:3000, 9090, 9093 |
 | edge-deployer | deployer | 127.0.0.1:8091 |
 | edge-executor | executor | 127.0.0.1:8092 (debugging, `make approve`'s dry run) |
+| edge-approval | approval-gateway | 127.0.0.1:8095 (proposals, incidents: `make pending/review/reject`) |
 | chaos default (chaos project) | chaos | 127.0.0.1:8090 |
 
 Subnets of the networks Postgres joins are fixed in `.env` (`BACKEND_SUBNET`, `DEPLOY_DB_SUBNET`,
@@ -51,14 +57,22 @@ even resolve).
 | app services | yes (backend) | yes, as app_rw | yes | yes (no admin API) | - | - | - | - | - |
 | prometheus | yes (scrape) | yes (port only) | yes | self | yes | - | yes (exec-metrics) | - | yes (edge-obs) |
 | alertmanager, grafana | - | - | - | yes | yes | - | - | - | yes (edge-obs) |
-| loki, alloy, alert-sink | - | - | - | yes | yes | - | - | alloy: read-only socket | - |
+| loki, alloy | - | - | - | yes | yes | - | - | alloy: read-only socket | - |
 | deployer | - | yes, as admin (deploy-db) | - | - | - | self | - | socket-proxy-deploy | yes (edge-deployer) |
 | chaos | yes | yes, as admin / app_rw | yes | yes | - | yes (control, token) | yes (control; token-gated) | chaos-docker-proxy | yes (default) |
 | host (127.0.0.1) | gateway only | - | - | :9090 | grafana :3000, alertmanager :9093 | :8091 | :8092 | (docker CLI) | |
-| read-gateway | - | - | - | allowlisted reads | Loki reads; alert-sink (webhook) | GET /deploys only | (no route configured) | - | - |
+
+Inbound to the responder (Phase 5): read-gateway (`POST /hooks/alerts` from Alertmanager) and
+approval-gateway (proposal and incident routes from the host) reach the orchestrator on
+`responder:8000`; the executor shares the `responder` network and could too (it never does).
+ops-db accepts only role `agent` from `OPS_SUBNET` (pg_hba).
+| read-gateway | - | - | - | allowlisted reads | Loki reads | GET /deploys only | (no route configured) | - | - |
 | inspector | - | yes, as responder_read (inspect-db) | - | yes (obs) | yes (obs) | - | - | - | - |
 | executor | - | yes, as responder_signal / flag_writer (executor-db) | - | - | - | yes (control, write token) | self | socket-proxy-exec | yes (edge-executor) |
-| responder (container) | - | - | - | via read-gateway (allowlisted reads) | Loki via read-gateway | changes via read-gateway | :8092 (and :9000 metrics) | - | - |
+| responder (container) | - | - | - | via read-gateway (allowlisted reads) | Loki via read-gateway | changes via read-gateway | :8092 (and :9000 metrics) | - | Gemini API only, via egress-proxy (HTTPS) |
+| ops-db | - | - | - | - | - | - | - | - | - |
+| egress-proxy | - | - | - | - | - | - | - | - | CONNECT generativelanguage.googleapis.com:443 only |
+| approval-gateway | - | - | - | - | - | - | - | - | - (forwards proposal routes to the responder) |
 
 Published ports have outbound internet through their edge network; this was already true in
 Phase 3 and is accepted for a local sandbox.
@@ -86,7 +100,7 @@ responder network.
 | `/loki/loki/api/v1/query`, `/query_range`, `/labels`, `/label/<name>/values` | Loki `/loki/api/v1/...` |
 | `/changes` | deployer `GET /deploys` |
 | `/db/sessions`, `/db/sessions/detail`, `/db/locks`, `/db/long-transactions` | inspector |
-| `POST /hooks/alerts`, source `OBS_SUBNET` only | alert-sink `/alerts` (Phase 5: orchestrator) |
+| `POST /hooks/alerts`, source `OBS_SUBNET` only | the orchestrator `responder:8000/alerts` |
 | anything else, any other method | 403 |
 
 - Each route is an exact `location` (or an anchored regex for label names) with a fixed upstream
@@ -132,7 +146,12 @@ trusted for the healthcheck and `docker compose exec postgres psql`.
 | postgres-exporter | DATA_SOURCE_NAME (monitoring) |
 | inspector | DATABASE_URL (responder_read) |
 | executor | DEPLOYER_WRITE_TOKEN, SIGNAL_DATABASE_URL (responder_signal), FLAG_DATABASE_URL (flag_writer); approver **public** key (mounted file) |
-| read-gateway, socket-proxy-exec | none |
+| ops-db | POSTGRES_PASSWORD (ops_admin), AGENT_DB_PASSWORD (initdb creates role agent) |
+| responder | OPS_DATABASE_URL (role agent on ops-db), GOOGLE_API_KEY |
+| read-gateway, socket-proxy-exec, egress-proxy, approval-gateway | none |
+
+`GOOGLE_API_KEY` is the one value you provide: put it in `secrets/host.env` (the generator adds an
+empty line for it), then `make secrets`; it is never generated or overwritten.
 
 The approver's private key never enters a container. `secrets/approver/public/` (mode 755, the
 public key only) is the one approver path mounted, into the executor.
@@ -182,24 +201,50 @@ no-new-privileges; writable only `/data` (audit volume).
 
 | Property | Value |
 |---|---|
-| Image | `incident-lab/responder:1.0.0` (python 3.12 alpine, stdlib tools only, ~74 MB) |
-| User | 10002, not root; `read_only`, `cap_drop: ALL`, `no-new-privileges`, `init` |
-| Networks | `responder` only; no volumes, no ports, no Docker socket |
-| Environment | `READ_GATEWAY_URL`, `EXECUTOR_URL`, `RESPONDER_ID` (plus the base image's PATH, LANG, PYTHON_*) |
-| Can | read through read-gateway; call the executor (dry runs; real calls with a human's token) |
+| Image | `incident-lab/responder:1.1.0` (python 3.12 alpine: the agent's orchestrator + the stdlib tools, ~266 MB) |
+| User | 10002, not root; `read_only` (no tmpfs), `cap_drop: ALL`, `no-new-privileges`, `init` |
+| Networks | `responder`, `ops`, `egress`, `approval`; no ports, no Docker socket |
+| Mounts | `catalog/` read-only (policy, SLOs, escalation, runbooks) |
+| Environment | `READ_GATEWAY_URL`, `EXECUTOR_URL`, `RESPONDER_ID`, `AGENT_MODE`, `CATALOG_DIR`, `HTTPS_PROXY`, `NO_PROXY`, `LANGCHAIN_TRACING_V2=false`, and from `secrets/responder.env` its only two secrets: `OPS_DATABASE_URL` (role agent on ops-db) and `GOOGLE_API_KEY` |
+| Can | read through read-gateway; call the executor (dry runs; real calls with a human's token); use ops-db; call the Gemini API through the egress proxy |
 
 `make check-responder-isolation` runs a script inside it (reads and dry runs work; socket absent;
-services, internet and host unreachable; writes/admin through the gateway 403; act without or
-with a bad token 401; no secret-like env names; uid, read-only filesystem, no capabilities,
-no-new-privileges) and checks from the host its Docker config and that none of the secret
-values in `secrets/host.env` or the private key appear in its environment (values never enter
-the container).
+services, internet and host unreachable; ops-db and the proxy reachable; through the proxy only
+`CONNECT generativelanguage.googleapis.com:443` succeeds, other hosts, ports and plain HTTP get
+403, and the Gemini host is unreachable without the proxy; writes/admin through the gateway 403;
+act without or with a bad token 401; secrets only `OPS_DATABASE_URL` and `GOOGLE_API_KEY`, the
+only DB URL is the agent's on ops-db; uid, read-only filesystem, no capabilities,
+no-new-privileges) and checks from the host its Docker config (exactly the four networks, only
+the catalog mount, read-only) and that no other secret value from `secrets/host.env` or the
+private key appears in its environment (values never enter the container).
+
+## Egress proxy
+
+tinyproxy 1.11.3 (Alpine package, our own image `infra/egress-proxy/`), on `egress` and
+`egress-out`. `FilterDefaultDeny` with `FilterURLs`: the filter sees `host:port` for CONNECT and
+the full URL for plain HTTP, so the single rule `^generativelanguage\.googleapis\.com:443$`
+admits HTTPS tunnels to the Gemini API and nothing else (no plain HTTP, no other port, no
+look-alike suffix). `Allow EGRESS_SUBNET`, `ConnectPort 443`, read-only, no capabilities. It
+logs every CONNECT. The google-genai SDK uses `HTTPS_PROXY` (httpx `trust_env`); internal
+calls are plain HTTP and listed in `NO_PROXY`. LangSmith tracing is off
+(`LANGCHAIN_TRACING_V2=false`) and its host is not allowed anyway.
+
+## ops-db
+
+`postgres:18.7-alpine3.23` (the app database's image), its own volume `ops_data`, only on `ops`.
+Superuser `ops_admin` (initdb only, `OPS_DB_ADMIN_PASSWORD`); role `agent` owns database `ops`
+(`AGENT_DB_PASSWORD`, not a superuser, connection limit 20). pg_hba: `agent` from `OPS_SUBNET`,
+everything else rejected. Holds the incident store (incidents, append-only events, proposals) and
+LangGraph's checkpoint tables. Approval tokens pass through the graph state (and so a
+checkpoint) between the decision and execute; they are single use and expire after 5 minutes,
+and execute clears them. Events record only how many tokens were given.
 
 ### Internal networks and the host
 An `internal: true` network has no route out, but Docker still gives the host an address on the
 bridge, so a container can reach host services listening on `0.0.0.0` through it (found during
 Part E: a host process on 0.0.0.0:11200 answered from the responder). The `responder` network
-therefore sets `com.docker.network.bridge.inhibit_ipv4: "true"`: the host has no address on it
+therefore sets `com.docker.network.bridge.inhibit_ipv4: "true"`, and so does every network the
+responder joins in Phase 5 (`ops`, `egress`, `approval`): the host has no address on them
 and every host address and listening port is unreachable (checked). The other internal networks
 (backend, obs, control, ...) still have a host address; their members are trusted components, but
 any host service bound to 0.0.0.0 is reachable from them. Changing a network's options needs the

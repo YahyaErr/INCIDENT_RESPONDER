@@ -1,7 +1,9 @@
-# Responder side (Phase 4): the read gateway and the inspector (Part B), the action executor and
-# its Docker socket proxy (Part C), the responder toolbox container (Part E). The responder
-# reaches ONLY read-gateway and the executor.
-# See docs/security.md and docs/decisions/0006-responder-and-executor.md.
+# Responder side. Phase 4: the read gateway and the inspector, the action executor and its Docker
+# socket proxy, the responder container. Phase 5: the agent's orchestrator runs in the responder,
+# with ops-db (incident store + checkpoints), the egress proxy (Gemini API only) and the
+# approval gateway (proposal API on 127.0.0.1 for the host).
+# The responder reaches ONLY read-gateway, the executor, ops-db and (through egress-proxy) the
+# Gemini API. See docs/security.md, docs/decisions/0006-responder-and-executor.md, 0007-agent.md.
 
 services:
   # The responder's only read path: an nginx allowlist in front of Prometheus, Loki, the change
@@ -145,33 +147,134 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # Where the responder works: reaches read-gateway and the executor, nothing else. No socket, no
-  # volumes, no secrets. make responder-shell; make check-responder-isolation.
+  # Where the responder works: the agent's orchestrator (agent/) and the human toolbox. Reaches
+  # read-gateway, the executor, ops-db and the egress proxy, nothing else. No Docker socket, no
+  # secrets but its own (ops-db role agent, the Gemini key). make responder-shell;
+  # make check-responder-isolation.
   responder:
-    image: incident-lab/responder:1.0.0
+    image: incident-lab/responder:1.1.0
     build:
       context: .
       dockerfile: responder/Dockerfile
+      args:
+        SERVICE_VERSION: 1.1.0
     restart: unless-stopped
     init: true
+    # OPS_DATABASE_URL (role agent), GOOGLE_API_KEY.
+    env_file: [secrets/responder.env]
     environment:
       READ_GATEWAY_URL: http://read-gateway:8080
       EXECUTOR_URL: http://executor:8092
       RESPONDER_ID: ${RESPONDER_ID:-responder-1}
+      AGENT_MODE: ${AGENT_MODE:-staged}
+      CATALOG_DIR: /catalog
+      # Only the Gemini client uses HTTPS; everything internal is plain HTTP and goes direct.
+      HTTPS_PROXY: http://egress-proxy:8888
+      NO_PROXY: read-gateway,executor,ops-db,localhost,127.0.0.1
+      LANGCHAIN_TRACING_V2: "false"
+    volumes:
+      - ./catalog:/catalog:ro
     user: "10002:10002"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # responder: read-gateway (reads, and the alert webhook in), the executor; ops: ops-db;
+    # egress: the proxy; approval: approval-gateway (proposal API in).
     networks:
       - responder
+      - ops
+      - egress
+      - approval
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 15s
     depends_on:
       read-gateway:
         condition: service_healthy
       executor:
         condition: service_healthy
+      ops-db:
+        condition: service_healthy
+      egress-proxy:
+        condition: service_started
+
+  # The agent's own database: incidents, events, proposals and LangGraph checkpoints. Never the
+  # app database (an incident can break that one). Role agent from the ops network only.
+  ops-db:
+    image: postgres:18.7-alpine3.23
+    restart: unless-stopped
+    entrypoint: ["sh", "/ops-db/start.sh"]
+    command: ["postgres", "-c", "max_connections=40"]
+    env_file: [secrets/ops-db.env]
+    environment:
+      POSTGRES_USER: ops_admin
+      POSTGRES_DB: postgres
+      OPS_SUBNET: ${OPS_SUBNET:?set in .env}
+    volumes:
+      - ops_data:/var/lib/postgresql
+      - ./infra/ops-db:/ops-db:ro
+      - ./infra/ops-db/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - ops
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ops_admin -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  # HTTPS (CONNECT) to the Gemini API host only; the responder's only route out.
+  egress-proxy:
+    image: incident-lab/egress-proxy:1.0.0
+    build:
+      context: .
+      dockerfile: infra/egress-proxy/Dockerfile
+    restart: unless-stopped
+    environment:
+      EGRESS_SUBNET: ${EGRESS_SUBNET:?set in .env}
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - egress
+      - egress-out
+
+  # Publishes the orchestrator's proposal (and incident read) routes on 127.0.0.1 for the host, so
+  # the responder needs no edge network of its own.
+  approval-gateway:
+    image: nginx:1.30.8-alpine3.24
+    restart: unless-stopped
+    volumes:
+      - ./infra/approval-gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:${APPROVAL_PORT:-8095}:8095"
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:size=4m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - approval
+      - edge-approval
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8095/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   executor_data:
+  ops_data:
 
 networks:
   # The responder, read-gateway and the executor. Nothing else. inhibit_ipv4: the host gets no
@@ -192,4 +295,35 @@ networks:
     internal: true
   # Publishes the executor on 127.0.0.1 only.
   edge-executor:
+    driver: bridge
+  # Phase 5. The responder and ops-db (later: the UI backend, the eval runner). inhibit_ipv4 on
+  # every network the responder joins: the host has no address there.
+  ops:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${OPS_SUBNET:?set in .env}
+  # The responder and the egress proxy only.
+  egress:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${EGRESS_SUBNET:?set in .env}
+  # The proxy's way out (not internal). Nothing else joins it.
+  egress-out:
+    driver: bridge
+  # approval-gateway -> the orchestrator's proposal API.
+  approval:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+  # Publishes approval-gateway on 127.0.0.1 only.
+  edge-approval:
     driver: bridge

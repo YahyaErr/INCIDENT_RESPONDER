@@ -27,6 +27,14 @@ The chaos injector (127.0.0.1:8090, separate compose project) breaks things on d
 Practice incidents: `make drill`, then `make drill-done` (docs/drills.md). `make check-no-leaks`
 checks that nothing the responder sees gives the answer away.
 
+## Agent (Phase 5, in progress)
+Alerts go from Alertmanager through the read gateway to the agent's orchestrator in the responder
+container. It opens an incident (incident store and LangGraph checkpoints on ops-db), runs the
+incident graph, and pauses for a human decision on any proposed action. Proposals and incidents
+are on 127.0.0.1:8095 (approval-gateway). The responder reaches the Gemini API only through an
+egress proxy that allows nothing else. Set `GOOGLE_API_KEY` in `secrets/host.env`, then
+`make secrets`. See agent/README.md and docs/decisions/0007-agent.md.
+
 ## Responder and executor (Phase 4)
 The responder works in a locked-down container (`make responder-shell`) that reaches only the read
 gateway (Prometheus, Loki, change history, database sessions: `q`, `logs`, `changes`, `alerts`,
@@ -56,4 +64,4 @@ make test    # unit tests
 make help    # all commands
 ```
 
-Status: Phase 4
+Status: Phase 5 in progress (Part A: agent infrastructure, incident store, graph skeleton)

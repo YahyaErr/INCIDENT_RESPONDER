@@ -18,7 +18,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 2. Observability  <- done
 3. Chaos + deployer  <- done
 4. Executor + safety  <- done
-5. Agent v1
+5. Agent v1  <- in progress (Part A done)
 6. Eval
 7. Agent v2 + 40 scenarios
 8. UI
@@ -32,7 +32,7 @@ Only build the current phase. Don't pull later-phase work forward.
 - infra/postgres/  migrations/*.sql, migrate.sh (one-off compose service), seed.sql
 - infra/k6/  load.js
 - infra/prometheus/  prometheus.yml, rules/{recording,alerts}.yml, tests/ (promtool rule tests)
-- infra/alertmanager/  routing to alert-sink; infra/alert-sink/  temporary webhook receiver (uv workspace member)
+- infra/alertmanager/  routing to the agent's orchestrator (through read-gateway /hooks/alerts)
 - infra/loki/, infra/alloy/  log storage and shipping; infra/grafana/  provisioning + dashboards/*.json
 - catalog/slos.yaml  SLOs; alert thresholds must match it
 - docs/metrics.md  every metric name, type and label (the agent's tools rely on it)
@@ -47,7 +47,10 @@ Only build the current phase. Don't pull later-phase work forward.
 - inspector/  fixed read-only Postgres session/lock views (FastAPI, role responder_read)
 - infra/read-gateway/  nginx allowlist: the responder's only read path
 - responder/  the responder container: tools.py (q, logs, changes, alerts, db, act), tests/
-- agent/  LLM incident responder
+- agent/  LLM incident responder (Phase 5): agent/agent/{main,orchestrator,graph,routing,nodes,
+  state,store,alerts}.py, migrations/*.sql (incident store), tests/ (throwaway Postgres in Docker)
+- infra/ops-db/  the agent's Postgres (pg_hba, role agent); infra/egress-proxy/  tinyproxy (Gemini
+  API only); infra/approval-gateway/  nginx publishing the proposal API on 127.0.0.1:8095
 - eval/  eval harness
 - ui/  Next.js UI
 - catalog/runbooks/  one runbook per failure category (DRAFT until verified in drills); README maps
@@ -69,8 +72,9 @@ Only build the current phase. Don't pull later-phase work forward.
   validation (`uv run --package chaos python -m chaos.validate`), executor policy validation
   (`uv run --package executor python -m executor.policy`)
 - `make test`: pytest unit tests (executor/tests: tokens, hashing, policy, gate, rate limits,
-  locks, pg_terminate, audit chain)
-- `make targets`: Prometheus target health; `make alerts`: what alert-sink received
+  locks, pg_terminate, audit chain; responder/tests; agent/tests: routing, incident store, graph
+  flows with scripted stages; these start a throwaway postgres container, so they need Docker)
+- `make targets`: Prometheus target health; `make alerts`: the webhooks the orchestrator received
 - `make check-obs`: targets up, build_info, Loki logs per service, one trace across 4 services
 - `make images`: baseline images + every release variant (see "Release variants")
 - `make deploy s=<service> tag=<x.y.z> [msg=] [actor=]`, `make deploys [s=] [since=2h]`
@@ -112,7 +116,7 @@ Only build the current phase. Don't pull later-phase work forward.
   metrics to docs/metrics.md.
 - Loki labels are only `service` and `level`. trace_id/route are structured metadata.
 - Dashboards (uids): overview, service (?var-service=), database, cache-queue.
-- Alerts -> Alertmanager -> alert-sink (Phase 5: the agent). Rule thresholds mirror
+- Alerts -> Alertmanager -> read-gateway -> the agent's orchestrator. Rule thresholds mirror
   catalog/slos.yaml via slo:* recording rules. Alert label `category` is the symptom class
   (availability, restarts, errors, latency, memory, capacity, db-pool, db-connections, db-locks,
   cache, queue, dependency); `runbook_url` points to the most likely failure-category runbook:
@@ -196,13 +200,17 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 - All networks are `internal: true` except `edge-gateway`, `edge-obs` (Grafana, Prometheus,
   Alertmanager), `edge-deployer` and `edge-executor`, which exist only to publish a 127.0.0.1 port.
   backend: apps, postgres, redis, migrate, k6, exporters, cadvisor, node-exporter, prometheus,
-  chaos. obs: prometheus, loki, alertmanager, grafana, alloy, alert-sink, read-gateway, inspector.
+  chaos. obs: prometheus, loki, alertmanager, grafana, alloy, read-gateway, inspector.
   control: deployer, chaos, read-gateway, executor. deploy-db: deployer, postgres. deploy-docker:
   deployer, socket-proxy-deploy. inspect-db: postgres, inspector. executor-db: postgres, executor.
   exec-docker: executor, socket-proxy-exec. exec-metrics: executor, prometheus. responder:
   read-gateway, executor, responder (bridge option inhibit_ipv4: the host has no address on it, so
   host services on 0.0.0.0 are unreachable from the responder). edge-executor publishes
   127.0.0.1:8092 (debugging and make approve only). Alloy keeps its read-only socket mount.
+  Phase 5: ops: responder, ops-db (OPS_SUBNET). egress: responder, egress-proxy (EGRESS_SUBNET).
+  egress-out (not internal): egress-proxy only. approval: approval-gateway, responder.
+  edge-approval publishes approval-gateway on 127.0.0.1:8095. ops/egress/approval also set
+  inhibit_ipv4. The responder never joins an edge network (it would get a route to the internet).
 - Networks Postgres joins have fixed subnets from .env (`*_SUBNET`, 10.213.x); pg_hba.conf is
   rendered from them at start (infra/postgres/hba/). Change a subnet only in .env.
 - DB roles (migration 0005): responder_read (pg_read_all_stats, inspect-db only, limit 2),
@@ -219,7 +227,7 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   control. GET only: /prom/api/v1/{query,query_range,series,labels,label/<n>/values},
   /loki/loki/api/v1/{query,query_range,labels,label/<n>/values}, /changes (deployer /deploys),
   /db/{sessions,sessions/detail,locks,long-transactions} (inspector). POST /hooks/alerts only from
-  OBS_SUBNET -> alert-sink (Alertmanager's webhook). Everything else 403. Each route is an exact
+  OBS_SUBNET -> the orchestrator responder:8000/alerts (Alertmanager's webhook). Everything else 403. Each route is an exact
   location with a fixed upstream URI; access log JSON without query strings.
 - inspector (inspector/, FastAPI) on inspect-db + obs, role responder_read, pool 1, no SQL input.
   Prometheus job `tooling` (not `services`: no SLO alerts for it).
@@ -248,18 +256,47 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 - Incident ids are visible to the agent (audit lines, deploy messages): use neutral ids
   (inc-0001), never scenario ids.
 
-## Responder (Phase 4 Part E; responder/README.md)
-- The responder = the container the incident responder works in (a person now; the agent's tools
-  in Phase 5). Image incident-lab/responder (python alpine, stdlib only), uid 10002, read_only,
-  cap_drop ALL, no-new-privileges, init, ONLY the responder network, no volumes, no ports, env
-  only READ_GATEWAY_URL, EXECUTOR_URL, RESPONDER_ID. Reaches read-gateway and the executor only.
+## Responder (Phase 4 Part E, Phase 5; responder/README.md)
+- The responder = the container the incident responder works in: the agent's orchestrator
+  (uvicorn agent.main:app, port 8000) plus the human tools. Image incident-lab/responder:1.1.0
+  (python alpine), uid 10002, read_only, cap_drop ALL, no-new-privileges, init, no ports.
+  Networks responder, ops, egress, approval; one mount: catalog/ read-only. Env:
+  READ_GATEWAY_URL, EXECUTOR_URL, RESPONDER_ID, AGENT_MODE, CATALOG_DIR, HTTPS_PROXY, NO_PROXY,
+  LANGCHAIN_TRACING_V2=false, and secrets/responder.env: OPS_DATABASE_URL, GOOGLE_API_KEY.
+  Reaches read-gateway, the executor, ops-db and (via egress-proxy) the Gemini API only.
 - Tools (symlinks to responder/tools.py): `q '<promql>' [window]`, `logs '<logql>' [window]`,
   `changes [window]`, `alerts` (Prometheus ALERTS; the Alertmanager API is not reachable),
   `db sessions|detail <app>|locks|long-tx [s]`, `act <action> '<json>' --incident <id>
   --dry-run|--token <t>` (after a dry run prints the exact `make approve` command).
-- Never give it Docker, secrets, volumes or another network. Approvals happen on the host only.
+- Never give it Docker, other secrets, other volumes, an edge network or another network.
+  Approvals happen on the host only.
 - Drills run by a non-human responder: `make drill-done record=0` checks resolved_when without
   appending to eval/human_baseline.csv.
+
+## Agent (Phase 5; docs/decisions/0007-agent.md)
+- LangGraph 1.3.3, langchain-core 1.9.4, langchain-google-genai 4.6.0,
+  langgraph-checkpoint-postgres 3.3.0, psycopg[binary] 3.3.10 (agent/pyproject.toml).
+- Graph (agent/agent/graph.py, routing.py): nodes triage, investigate, root_cause, confirm, plan,
+  guard, await_approval, execute, verify, escalate, postmortem (AGENT_MODE=single: one `single`
+  node replaces triage..plan). EVERY edge is a conditional edge whose function reads only the
+  state; the model never picks the next node. Limits in routing.py: confirm rounds 2 (top two
+  confidences within 0.2), guard retries 2, fix attempts 2.
+- Orchestrator (agent/agent/orchestrator.py): POST /alerts (Alertmanager via read-gateway);
+  correlation: an alert sharing a service with an incident not closed and created in the last
+  15 min is attached; info alerts never open an incident; t0 = earliest non-info startsAt. One
+  incident at a time, the others `queued` (event incident_queued). One worker runs all graph
+  work (thread_id = incident_id). Checkpointer AsyncPostgresSaver on ops-db; recover() at
+  startup resumes open incidents. await_approval uses interrupt(); POST
+  /proposals/{id}/decision resumes with Command(resume=...); pending proposals older than
+  APPROVAL_TIMEOUT_MIN (15) resume as timeout. Tokens are never stored in events (count only).
+- Incident store (agent/agent/migrations/, ops-db database ops, role agent): incidents (status
+  queued|open|awaiting_approval|closed), events (append-only, triggers refuse UPDATE/DELETE/
+  TRUNCATE, seq per incident), proposals (pending -> approved|rejected|timeout once).
+- Part A: the LLM stages and guard/execute/verify are placeholders (a real alert escalates with
+  "triage: not implemented yet"). Parts B-E add the tools, stages, guard, verify, postmortem.
+- Host API through approval-gateway (127.0.0.1:${APPROVAL_PORT:-8095}): GET /proposals,
+  /proposals/{id}, POST /proposals/{id}/decision, GET /incidents, /incidents/{id}.
+- GOOGLE_API_KEY: put it in secrets/host.env, then `make secrets` (never generated).
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)
 orders 10 + inventory 10 + payments 10 + notifier 3 = 33 max. gateway and mock-provider have no

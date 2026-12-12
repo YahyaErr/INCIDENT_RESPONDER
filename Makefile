@@ -79,8 +79,9 @@ lint: ## Run ruff, hadolint, promtool, amtool, scenario schema and executor poli
 	uv run --quiet --package executor python -m executor.policy
 	docker run --rm -v $(CURDIR)/infra/alertmanager:/etc/alertmanager:ro --entrypoint amtool $(AM_IMG) check-config /etc/alertmanager/alertmanager.yml
 
-test: ## Unit tests (pytest): executor gate, tokens, policy, audit chain, rate limits, locks, responder tools
+test: ## Unit tests (pytest): executor gate/tokens/policy/audit, responder tools, agent (needs Docker for a throwaway Postgres)
 	uv run --quiet --package executor pytest -q executor/tests responder/tests
+	uv run --quiet --package agent pytest -q agent/tests
 
 seed: .env ## Load seed data (200 products with stock); idempotent
 	./scripts/seed-db.sh
@@ -94,8 +95,8 @@ load: .env ## Run k6 load: make load RATE=20 DURATION=10m
 targets: .env ## Show Prometheus scrape target health
 	@. ./.env; curl -fsS http://127.0.0.1:$${PROMETHEUS_PORT:-9090}/api/v1/targets | python3 -c 'import sys,json; [print(t["health"].ljust(8), t["labels"]["job"].ljust(18), t["scrapeUrl"].ljust(42), t["lastError"]) for t in json.load(sys.stdin)["data"]["activeTargets"]]'
 
-alerts: .env ## Print what alert-sink has received (oldest first)
-	@$(COMPOSE) exec -T alert-sink python -c 'import json,urllib.request; [print(e["received_at"], a["status"].upper().ljust(8), a["labels"].get("alertname","").ljust(24), a["labels"].get("service","").ljust(14), a["labels"].get("severity","")) for e in json.load(urllib.request.urlopen("http://localhost:8000/alerts")) for a in e["payload"]["alerts"]] or print("(no alerts received)")'
+alerts: .env ## Print the alert webhooks the agent's orchestrator received (oldest first)
+	@$(COMPOSE) exec -T responder python -c 'import json,urllib.request; [print(e["received_at"][:19], a["status"].upper().ljust(8), a["alertname"].ljust(24), a["service"].ljust(14), a["severity"]) for e in json.load(urllib.request.urlopen("http://localhost:8000/alerts")) for a in e["alerts"]] or print("(no alerts received)")'
 
 check-obs: .env $(HOST_SECRETS) ## Verify targets, build_info, Loki logs and cross-service tracing
 	./scripts/check-observability.sh

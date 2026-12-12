@@ -1,9 +1,11 @@
 # responder
 
-The container the responder works in (a person now, the agent's tools in Phase 5). It sits only
-on the `responder` network, so it can reach exactly two things: `read-gateway` (reads) and the
-`executor` (approved changes). No Docker socket, no volumes, no secrets, read-only filesystem,
-non-root, every capability dropped.
+The container the responder works in: since Phase 5 it runs the agent's orchestrator
+(`agent/`, port 8000) and still offers the human tools below. It reaches `read-gateway` (reads),
+the `executor` (approved changes), `ops-db` (the agent's incident store) and, through
+`egress-proxy`, the Gemini API only. No Docker socket, no port, read-only filesystem, non-root,
+every capability dropped; one read-only mount (`catalog/`) and two secrets of its own
+(`OPS_DATABASE_URL`, `GOOGLE_API_KEY`). See docs/security.md.
 
 `make responder-shell` opens a shell. Commands (`responder/tools.py`, one file, stdlib only):
 

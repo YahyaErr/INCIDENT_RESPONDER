@@ -1,0 +1,18 @@
+# Rendered by start.sh into /tmp (the root filesystem is read-only).
+Port 8888
+Timeout 600
+MaxClients 20
+PidFile "/tmp/tinyproxy.pid"
+LogLevel Connect
+DisableViaHeader Yes
+# Only clients on the egress network (the responder).
+Allow @EGRESS_SUBNET@
+# Deny everything except what the filter file matches. With FilterURLs the filter sees the
+# whole request target: "host:443" for CONNECT, "http://host/..." for plain HTTP, so a filter
+# anchored on "host:443" admits HTTPS tunnels to that host only.
+FilterDefaultDeny Yes
+FilterType ere
+FilterURLs On
+FilterCaseSensitive Off
+Filter "/etc/egress-proxy/filter"
+ConnectPort 443
