@@ -254,3 +254,17 @@ HighLatencyP95 never fired. Not caused by Phase 4. The 1.0.1 prefetch now runs e
 product's reads on its own connection and transaction (a common unit-of-work-per-item N+1):
 p95 ~0.33s, alert at 4:00 (limit 6m). The slowdown is still real database work, so it scales with
 machine speed; the margin is now 2x the SLO instead of 1.2x.
+
+### Found while resolving S01, S03 and S06 from the responder
+- `make approve` refused on every real terminal: Python cannot open `/dev/tty` in mode `r+` (a
+  terminal is not seekable). Unit tests only covered "no terminal". The prompt now opens separate
+  read and write handles and is tested on a pseudo-terminal.
+- S06, S07 and S16 could never meet `resolved_when`: it required every service's error ratio
+  under 1%, but the scenarios set the provider to decline 5% of calls, so mock-provider stays
+  near 5% and payments/gateway near 1% (refund 502s) even when healthy. The error part now covers
+  only orders and inventory, which fail when connections run out and are untouched by declines.
+- A drill left open for days made `drill-done` exceed Prometheus's 11,000 points per series;
+  long ranges are now queried in chunks.
+- For a drill run by the responder, approvals are easiest as
+  `make -s approve ... > logs/token.txt` (the prompt still uses the terminal; logs/ is
+  git-ignored); the token is single use, 5 minutes, for one exact action.

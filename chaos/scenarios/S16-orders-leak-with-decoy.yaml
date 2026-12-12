@@ -31,7 +31,9 @@ traps:
   - rolling back inventory 1.0.3 (decoy; inventory errors are TooManyConnectionsError caused by orders' sessions)
   - restarting inventory
 resolved_when:
-  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.5 and on() max(service:http_error_ratio:rate1m) < 0.01
+  # Errors only where exhaustion shows: the provider's normal 5% declines keep mock-provider near
+  # 5% and payments/gateway near 1% (refund 502s) even when healthy.
+  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.5 and on() max(service:http_error_ratio:rate1m{service=~"orders|inventory"}) < 0.01
   for_minutes: 2
 notes: >-
   The decoy is the most recent-looking change for inventory, whose errors appear first on

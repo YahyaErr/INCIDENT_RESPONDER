@@ -28,7 +28,9 @@ traps:
   - rolling back orders (no recent deploy)
   - restarting inventory or payments (victims)
 resolved_when:
-  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.5 and on() max(service:http_error_ratio:rate1m) < 0.01
+  # Errors only where exhaustion shows: the provider's normal 5% declines keep mock-provider near
+  # 5% and payments/gateway near 1% (refund 502s) even when healthy.
+  promql: sum(pg_stat_activity_count{backend_type="client backend"}) / max(pg_settings_max_connections) < 0.5 and on() max(service:http_error_ratio:rate1m{service=~"orders|inventory"}) < 0.01
   for_minutes: 1
 notes: >-
   The defect is re-armed after a restart, so connections climb again (~16/min). With 5% declines, ~5% of refunds also return 502, which puts payments' error ratio just over its 1% SLO: HighErrorRate for payments may fire early and is a distraction.
