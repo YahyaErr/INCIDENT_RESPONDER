@@ -1,7 +1,10 @@
 """scripts/keys.py and scripts/approve.py (host side) against the executor's token checks."""
 
 import importlib.util
+import os
+import pty
 import stat
+import termios
 import time
 from pathlib import Path
 
@@ -72,3 +75,24 @@ def test_params_validation(text):
 
 def test_params_object():
     assert approve.parse_params('{"service": "orders"}') == {"service": "orders"}
+
+
+@pytest.mark.parametrize(("typed", "expected"), [(b"y\n", True), (b"n\n", False), (b"\n", False)])
+def test_ask_reads_a_real_terminal(typed: bytes, expected: bool) -> None:
+    # A pseudo-terminal behaves like a real one: not seekable (mode "r+" used to fail on it).
+    master, slave = pty.openpty()
+    attrs = termios.tcgetattr(slave)
+    attrs[3] &= ~termios.ECHO  # only the question comes back, not the typed answer
+    termios.tcsetattr(slave, termios.TCSANOW, attrs)
+    try:
+        os.write(master, typed)
+        assert approve.ask("Approve? ", tty=os.ttyname(slave)) is expected
+        assert os.read(master, 100).endswith(b"Approve? ")
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_ask_without_a_terminal_aborts(tmp_path: Path) -> None:
+    with pytest.raises(approve.Abort, match="approval needs a terminal"):
+        approve.ask("Approve? ", tty=str(tmp_path))  # cannot be opened as a terminal

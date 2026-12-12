@@ -49,12 +49,24 @@ def iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
 
 
+# Prometheus refuses range queries over 11,000 points per series: query long drills in chunks.
+CHUNK_POINTS = 10_000
+
+
 def prom_range(query: str, start: float, end: float) -> list[dict]:
-    params = {"query": query, "start": start, "end": end, "step": STEP}
-    _, body = vs.http("GET", f"{vs.PROM}/api/v1/query_range?" + vs.urllib.parse.urlencode(params))
-    if body.get("status") != "success":
-        raise SystemExit(f"Prometheus query failed: {body}")
-    return body["data"]["result"]
+    """Series for start, start + STEP, ... <= end; a series may appear once per chunk."""
+    out: list[dict] = []
+    chunk_start = start
+    while chunk_start <= end:
+        chunk_end = min(end, chunk_start + (CHUNK_POINTS - 1) * STEP)
+        params = {"query": query, "start": chunk_start, "end": chunk_end, "step": STEP}
+        url = f"{vs.PROM}/api/v1/query_range?" + vs.urllib.parse.urlencode(params)
+        _, body = vs.http("GET", url)
+        if body.get("status") != "success":
+            raise SystemExit(f"Prometheus query failed: {body}")
+        out.extend(body["data"]["result"])
+        chunk_start = chunk_end + STEP
+    return out
 
 
 def steps_true(query: str, start: float, end: float) -> set[float]:

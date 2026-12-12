@@ -106,14 +106,15 @@ def dry_run(base: str, action: str, body: dict) -> tuple[int, dict]:
         raise Abort(f"executor not reachable at {base}: {exc}") from exc
 
 
-def ask(question: str) -> bool:
+def ask(question: str, tty: str = "/dev/tty") -> bool:
+    # Separate read and write handles: a terminal is not seekable, so mode "r+" always fails.
     try:
-        with open("/dev/tty", "r+") as tty:
-            tty.write(question)
-            tty.flush()
-            answer = tty.readline().strip().lower()
+        with open(tty, "w") as out, open(tty) as inp:
+            out.write(question)
+            out.flush()
+            answer = inp.readline().strip().lower()
     except OSError as exc:
-        raise Abort("approval needs a terminal (no /dev/tty)") from exc
+        raise Abort(f"approval needs a terminal ({exc})") from exc
     return answer in ("y", "yes")
 
 
