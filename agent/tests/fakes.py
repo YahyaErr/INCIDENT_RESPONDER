@@ -80,6 +80,18 @@ class FakeLLM:
         return {k: len(v) for k, v in self.queues.items() if v}
 
 
+# A valid narrative: event #1 (the first alert) exists in every incident.
+NARRATIVE = {
+    "title": "Errors on one service",
+    "summary": "An alert fired [#1] and the agent handled it.",
+    "impact": "Some requests failed [#1].",
+    "root_cause": "Not established beyond the alert [#1].",
+    "went_well": ["The alert fired [#1]."],
+    "went_wrong": [],
+    "action_items": ["team-payments: review the release process."],
+}
+
+
 class _Runnable:
     def __init__(self, fn):
         self.fn = fn
@@ -122,6 +134,8 @@ class FakeChat:
         async def answer(messages):
             self.llm.seen[self.stage].append(messages)
             item = self.llm.take(self.stage)
+            if item is None and self.stage == "postmortem":
+                item = Answer(NARRATIVE)  # tests about other stages need not script it
             if isinstance(item, Fail):
                 raise item.exc
             if not isinstance(item, Answer):

@@ -19,9 +19,10 @@ Decisions: ../docs/decisions/0007-agent.md.
 | `agent/llm.py`, `agent/schemas.py`, `agent/prompts/` | model calls (retries, llm_call events), answer schemas and checks, versioned prompts |
 | `agent/config.py`, `agent/metrics.py` | limits and models; agent_* metrics |
 | `agent/guard.py`, `agent/execute.py`, `agent/verify.py` | code nodes: plan checks and dry runs, approved actions with their tokens, SLO verification |
+| `agent/postmortem.py`, `agent/graph_doc.py` | postmortem (timeline in code, cited narrative); `make graph` |
 
-Status: Parts A-D (infrastructure, read tools, LLM stages, guard/approval/execution/verification).
-The postmortem narrative comes in Part E.
+Status: Parts A-E (infrastructure, read tools, LLM stages, guard/approval/execution/verification,
+escalation/postmortem/metrics). How it works and how to run it: docs/agent.md.
 
 Approving on the host: `make pending`, then `make review id=<proposal>` (dry runs, one y/N
 question answered by a person, one signed token per action) or `make reject id=<proposal>

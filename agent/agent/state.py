@@ -46,6 +46,7 @@ class State(TypedDict, total=False):
 
     outcome: str | None  # final: resolved | mitigated_and_escalated | escalated
     escalation_reason: str | None
+    escalated_to: str | None  # team from catalog/escalation.yaml
     stage_error: str | None  # a stage failed or hit a limit; routes to escalate
 
     steps: int  # model + tool steps across all stages

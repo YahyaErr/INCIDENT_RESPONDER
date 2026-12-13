@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import PlainTextResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -193,6 +194,15 @@ async def incident(incident_id: str) -> Any:
         raise HTTPException(404, "unknown incident")
     events = await app.state.store.events(incident_id)
     return jsonable_encoder({"incident": row, "events": events})
+
+
+@app.get("/incidents/{incident_id}/postmortem", response_class=PlainTextResponse)
+async def postmortem(incident_id: str) -> str:
+    """The latest postmortem (markdown) of a closed incident: make postmortem id=."""
+    written = await app.state.store.events(incident_id, ["postmortem_written"])
+    if not written or not written[-1]["payload"].get("markdown"):
+        raise HTTPException(404, "no postmortem for this incident (yet)")
+    return written[-1]["payload"]["markdown"]
 
 
 @app.get("/proposals")

@@ -120,7 +120,7 @@ def case_file(state: State, stage: str, now: float, t0: float | None) -> str:
         + (f" Incident start (first alert) {clock_text(t0)}." if t0 else ""),
         "Alerts received:\n"
         + "\n".join(
-            f"- {a.get('status')} {a.get('name')} service={a.get('service')} "
+            f"- {a.get('status')} {a.get('alertname')} service={a.get('service')} "
             f"severity={a.get('severity')} since {a.get('starts_at')}: {a.get('summary') or ''}"
             for a in state.get("alerts") or []
         ),
@@ -129,20 +129,20 @@ def case_file(state: State, stage: str, now: float, t0: float | None) -> str:
         parts.append("Triage:\n" + _json(state["triage"]))
     if state.get("investigation") and stage not in ("triage", "investigate"):
         parts.append("Investigation:\n" + _json(state["investigation"]))
-    if state.get("confirmations") and stage in ("root_cause", "plan"):
+    if state.get("confirmations") and stage in ("root_cause", "plan", "postmortem"):
         parts.append("Discriminating checks done:\n" + _json(state["confirmations"]))
-    if state.get("hypotheses") and stage in ("confirm", "plan", "root_cause"):
+    if state.get("hypotheses") and stage in ("confirm", "plan", "root_cause", "postmortem"):
         parts.append("Current hypotheses (ranked):\n" + _json(state["hypotheses"]))
     history = []
-    if state.get("plan") and stage in ("plan", "root_cause", "single"):
+    if state.get("plan") and stage in ("plan", "root_cause", "single", "postmortem"):
         history.append("Previous plan: " + _json(state["plan"]))
     if state.get("guard_reason") and stage in ("plan", "single"):
         history.append("The guard refused the previous plan: " + str(state["guard_reason"]))
-    if state.get("decision") and stage in ("plan", "root_cause", "single"):
+    if state.get("decision") and stage in ("plan", "root_cause", "single", "postmortem"):
         history.append("Human decision on the previous proposal: " + _json(state["decision"]))
-    if state.get("execution") and stage in ("plan", "root_cause", "single"):
+    if state.get("execution") and stage in ("plan", "root_cause", "single", "postmortem"):
         history.append("Executed: " + _json(state["execution"]))
-    if state.get("verification") and stage in ("plan", "root_cause", "single"):
+    if state.get("verification") and stage in ("plan", "root_cause", "single", "postmortem"):
         history.append("Verification after the fix: " + _json(state["verification"]))
     if history:
         parts.append("History:\n" + "\n".join(history))

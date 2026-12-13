@@ -233,3 +233,36 @@ decides which tools to call and when it is ready to answer, never which node run
 - Verification blocks the single worker for up to 10 minutes; other incidents wait queued.
 - Verification uses the same SLO queries for every incident; a scenario-specific resolution
   check (e.g. DB sessions back under half of max_connections) shows only through its alerts.
+
+## Part E: escalation, postmortem, metrics
+
+- escalate (code): the team comes from catalog/escalation.yaml for the service of the top
+  hypothesis, else the first affected service, else the alerting service (teams by service,
+  then on-call-db / platform `covers`, then vendors); `platform` when nothing matches. The
+  escalated event carries the team, why that team, its `escalate_when` lines, the summary, the
+  hypotheses, the actions tried and the verification: the handover a human needs. A fix that
+  verified but whose plan said mitigate_and_escalate ends `mitigated_and_escalated`.
+- postmortem (`postmortem.py`), for every incident: code builds the facts table (start, SLOs met
+  again, time to recover, time to first proposal, approval wait, fix attempts, escalation), the
+  timeline from the events (each row with its event number), the actions with their audit ids,
+  the final hypotheses, the cited evidence (tool and exact query) and the agent's own usage
+  (models, prompt versions, tokens and latency per stage, tool calls). The model writes only the
+  narrative (title, summary, impact, root cause, went well/wrong, action items); every
+  `[E#]`/`[#seq]` is checked to exist and summary, impact and root cause must cite something.
+  One repair; then the report is written without a narrative. It never blocks closing.
+  Markdown in the postmortem_written event; `make postmortem id=` -> reports/<incident>.md.
+- Metrics (docs/metrics.md): agent_incidents_total, agent_stage_duration_seconds,
+  agent_tool_calls_total, agent_llm_tokens_total, agent_llm_errors_total, agent_open_incidents
+  on responder:9000. The responder is on none of Prometheus' networks, so Prometheus (job
+  `agent`) scrapes read-gateway `/agent-metrics`, allowed from OBS_SUBNET only (403 from the
+  responder network, checked by `make check-read-gateway`): no new network, no new path for the
+  responder.
+- `make incidents`, `make incident id=` (events, one line each) and `make postmortem id=` read
+  the approval gateway (GET only). `make graph` writes docs/agent-graph.md (Mermaid, both modes)
+  from the same build_graph/routing code.
+
+### Trade-offs (Part E)
+- The narrative is the one place the model writes prose a human may trust; citations are
+  checked for existence, not for whether they support the sentence. The timeline and numbers
+  next to it are code, so a reader can check the prose against them.
+- The postmortem is written before the `closed` event and does not include it.

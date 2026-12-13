@@ -99,7 +99,9 @@ def test_staged_run_reaches_a_proposal_with_cited_evidence(harness):
                 "what_changed",
             ]
             results = await events(h, iid, "tool_result")
-            assert [r["payload"]["evidence_id"] for r in results] == ["E1", "E2", "E3", "E4"]
+            # parallel calls record in completion order; the ids are unique and contiguous
+            ids = sorted(r["payload"]["evidence_id"] for r in results)
+            assert ids == ["E1", "E2", "E3", "E4"]
             assert s["llm_tokens"] == 120 * len(calls)
 
             # the case file of a later stage carries the evidence, the model sees it
@@ -268,6 +270,7 @@ def test_permanent_model_error_fails_the_stage(harness):
             llm = FakeLLM(staged_script(triage=[Fail(GoogleInvalidRequestError("400 bad"))]))
             orch, iid = await start(h, llm)
             calls = [c["payload"] for c in await events(h, iid, "llm_call")]
+            calls = [c for c in calls if c["stage"] == "triage"]
             assert len(calls) == 1
             [esc] = await events(h, iid, "escalated")
             assert "triage: model call failed" in esc["payload"]["reason"]

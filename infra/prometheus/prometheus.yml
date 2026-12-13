@@ -53,6 +53,15 @@ scrape_configs:
       - targets: ["executor:9000"]
         labels: { service: executor }
 
+  # The agent (responder:9000) is not on Prometheus' networks: scraped through the read gateway,
+  # which allows /agent-metrics from the obs network only.
+  - job_name: agent
+    honor_labels: true
+    metrics_path: /agent-metrics
+    static_configs:
+      - targets: ["read-gateway:8080"]
+        labels: { service: responder }
+
   - job_name: postgres-exporter
     static_configs:
       - targets: ["postgres-exporter:9187"]

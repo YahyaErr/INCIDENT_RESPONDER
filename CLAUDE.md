@@ -18,7 +18,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 2. Observability  <- done
 3. Chaos + deployer  <- done
 4. Executor + safety  <- done
-5. Agent v1  <- in progress (Parts A-D done)
+5. Agent v1  <- in progress (Parts A-E done; e2e runs next)
 6. Eval
 7. Agent v2 + 40 scenarios
 8. UI
@@ -48,7 +48,7 @@ Only build the current phase. Don't pull later-phase work forward.
 - infra/read-gateway/  nginx allowlist: the responder's only read path
 - responder/  the responder container: tools.py (q, logs, changes, alerts, db, act), tests/
 - agent/  LLM incident responder (Phase 5): agent/agent/{main,orchestrator,graph,routing,nodes,
-  state,store,alerts,stages,llm,schemas,config,metrics}.py, prompts/*.md, migrations/*.sql (incident store), tools/ (read tools), tests/
+  state,store,alerts,stages,llm,schemas,config,metrics,guard,execute,verify,postmortem,graph_doc}.py, prompts/*.md, migrations/*.sql (incident store), tools/ (read tools), tests/
   (throwaway Postgres in Docker; tests/fixtures/ recorded tool output)
 - infra/ops-db/  the agent's Postgres (pg_hba, role agent); infra/egress-proxy/  tinyproxy (Gemini
   API only); infra/approval-gateway/  nginx publishing the proposal API on 127.0.0.1:8095
@@ -93,6 +93,8 @@ Only build the current phase. Don't pull later-phase work forward.
   secrets/approver/public/approver.pub mounted into the executor); force=1 rotates
 - `make pending`, `make review id=<proposal>`, `make reject id=<proposal> reason=...`: the agent's
   proposals (scripts/review.py; review asks y/N on the terminal, a human answers)
+- `make incidents`, `make incident id=`, `make postmortem id=` (reports/<id>.md; scripts/incidents.py
+  via approval-gateway), `make graph` (Mermaid into docs/agent-graph.md)
 - `make approve action=<a> incident=<id> params='<json>' [approver=]`: executor dry run, summary,
   "Approve? [y/N]" on the terminal, prints a 5-minute single-use token (stdout only);
   log of issued jtis in secrets/approver/issued.jsonl. A human answers the prompt, never a script.
@@ -232,7 +234,8 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   control. GET only: /prom/api/v1/{query,query_range,series,labels,label/<n>/values},
   /loki/loki/api/v1/{query,query_range,labels,label/<n>/values}, /changes (deployer /deploys),
   /db/{sessions,sessions/detail,locks,long-transactions} (inspector). POST /hooks/alerts only from
-  OBS_SUBNET -> the orchestrator responder:8000/alerts (Alertmanager's webhook). Everything else 403. Each route is an exact
+  OBS_SUBNET -> the orchestrator responder:8000/alerts (Alertmanager's webhook); GET /agent-metrics
+  only from OBS_SUBNET -> responder:9000/metrics (Prometheus job agent). Everything else 403. Each route is an exact
   location with a fixed upstream URI; access log JSON without query strings.
 - inspector (inspector/, FastAPI) on inspect-db + obs, role responder_read, pool 1, no SQL input.
   Prometheus job `tooling` (not `services`: no SLO alerts for it).
@@ -318,8 +321,14 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   VERIFY_TIMEOUT_MIN 10; not recovered -> root_cause again, 2 fixes max). Host: `make pending`,
   `make review id=` (y/N on the terminal by a human, signs one token per action, posts the
   decision), `make reject id= reason=` (scripts/review.py).
+- Part E: escalate (team from escalation.yaml by top hypothesis / affected / alerting service,
+  handover in the escalated event), postmortem.py (always; facts + timeline from events in code,
+  LLM narrative whose [E#]/[#seq] citations are checked, one repair, never blocks closing;
+  markdown in postmortem_written), metrics agent_* on :9000 scraped by Prometheus job `agent`
+  through read-gateway /agent-metrics (OBS_SUBNET only). docs/agent.md; docs/agent-graph.md.
 - Host API through approval-gateway (127.0.0.1:${APPROVAL_PORT:-8095}): GET /proposals,
-  /proposals/{id}, POST /proposals/{id}/decision, GET /incidents, /incidents/{id}.
+  /proposals/{id}, POST /proposals/{id}/decision, GET /incidents, /incidents/{id},
+  /incidents/{id}/postmortem.
 - GOOGLE_API_KEY: put it in secrets/host.env, then `make secrets` (never generated).
 
 ## DB pool budget (Postgres max_connections=100, 1 replica each)

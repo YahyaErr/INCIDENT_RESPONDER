@@ -177,6 +177,20 @@ reject: .env ## Reject a proposal: make reject id=<proposal> reason='...'
 	@test -n "$(id)" -a -n "$(reason)" || { echo "usage: make reject id=<proposal> reason='...'"; exit 1; }
 	@uv run --quiet --frozen --package executor python scripts/review.py reject "$(id)" "$(reason)"
 
+incidents: .env ## The agent's latest incidents (status, outcome, time to recover)
+	@python3 scripts/incidents.py list
+
+incident: .env ## One incident's events: make incident id=<incident>
+	@test -n "$(id)" || { echo "usage: make incident id=<incident>"; exit 1; }
+	@python3 scripts/incidents.py show "$(id)"
+
+postmortem: .env ## Write an incident's postmortem to reports/<incident>.md: make postmortem id=<incident>
+	@test -n "$(id)" || { echo "usage: make postmortem id=<incident>"; exit 1; }
+	@python3 scripts/incidents.py postmortem "$(id)"
+
+graph: ## The agent's graph as Mermaid into docs/agent-graph.md
+	@uv run --quiet --frozen --package agent python -m agent.graph_doc docs/agent-graph.md
+
 responder-shell: .env ## Shell in the responder container (q, logs, changes, alerts, db, act)
 	$(COMPOSE) exec responder sh
 

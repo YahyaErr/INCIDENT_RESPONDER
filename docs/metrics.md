@@ -44,6 +44,17 @@ DB metrics exist only in services with a database (orders, inventory, payments, 
 | `job_duration_seconds` | histogram | service | notifier | Time to handle one job |
 | `last_job_processed_timestamp_seconds` | gauge | service | notifier | Unix time of the last successful job (starts at process start) |
 
+## Agent metrics (responder:9000, Prometheus job `agent` via read-gateway /agent-metrics)
+
+| Name | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_incidents_total` | counter | service, outcome (`resolved`/`mitigated_and_escalated`/`escalated`) | Incidents closed |
+| `agent_stage_duration_seconds` | histogram | service, stage (graph node) | Time spent in each node (await_approval excluded: it pauses) |
+| `agent_tool_calls_total` | counter | service, tool, result (`ok`/`error`) | Read tool calls made by the model |
+| `agent_llm_tokens_total` | counter | service, stage, kind (`input`/`output`) | Model tokens |
+| `agent_llm_errors_total` | counter | service, stage, error (exception class) | Failed model calls, each attempt |
+| `agent_open_incidents` | gauge | service | Incidents not closed (queued, open, awaiting approval) |
+
 ## Infrastructure metrics used by rules and dashboards
 
 | Name | Source | Notes |

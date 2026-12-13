@@ -64,4 +64,4 @@ make test    # unit tests
 make help    # all commands
 ```
 
-Status: Phase 5 in progress (Part A: agent infrastructure, incident store, graph skeleton; Part B: read tools; Part C: LLM stages; Part D: guard, approval, execution, verification)
+Status: Phase 5 in progress (Part A: agent infrastructure, incident store, graph skeleton; Part B: read tools; Part C: LLM stages; Part D: guard, approval, execution, verification; Part E: escalation, postmortem, metrics)

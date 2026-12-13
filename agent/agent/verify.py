@@ -61,7 +61,9 @@ def slo_queries(services: list[str], slos: dict[str, Any]) -> list[tuple[str, st
             "queue_depth_max": ("queue depth", 'redis_key_size{key="notifications"}'),
             "max_seconds_without_job": (
                 "seconds since last job",
-                f'time() - last_job_processed_timestamp_seconds{{service="{svc}"}}',
+                # like NotifierStalled: only while jobs wait (an idle queue is healthy)
+                f'(time() - max(last_job_processed_timestamp_seconds{{service="{svc}"}}))'
+                ' and on() (redis_key_size{key="notifications"} > 0)',
             ),
         }
         for key, (label, query) in checks.items():

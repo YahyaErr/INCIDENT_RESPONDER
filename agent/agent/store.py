@@ -138,6 +138,13 @@ class Store:
             await cur.execute("select * from incidents order by created_at desc limit %s", [limit])
             return list(await cur.fetchall())
 
+    async def open_count(self) -> int:
+        """Incidents not closed (queued, open, awaiting approval): agent_open_incidents."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("select count(*) from incidents where status <> 'closed'")
+            row = await cur.fetchone()
+            return int(row[0]) if row else 0
+
     async def active_incidents(self) -> list[dict]:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)

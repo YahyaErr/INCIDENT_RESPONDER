@@ -101,6 +101,7 @@ responder network.
 | `/changes` | deployer `GET /deploys` |
 | `/db/sessions`, `/db/sessions/detail`, `/db/locks`, `/db/long-transactions` | inspector |
 | `POST /hooks/alerts`, source `OBS_SUBNET` only | the orchestrator `responder:8000/alerts` |
+| `GET /agent-metrics`, source `OBS_SUBNET` only | the agent's metrics `responder:9000/metrics` (Prometheus job `agent`) |
 | anything else, any other method | 403 |
 
 - Each route is an exact `location` (or an anchored regex for label names) with a fixed upstream

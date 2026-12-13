@@ -14,6 +14,7 @@ from typing import Any
 
 from langgraph.types import Command
 
+from agent import metrics
 from agent.alerts import Alert
 from agent.store import Store
 from common.logging import get_logger
@@ -64,7 +65,9 @@ class Orchestrator:
 
     async def receive(self, alerts: list[Alert]) -> list[dict[str, Any]]:
         async with self._intake:
-            return [await self._receive_one(a) for a in alerts]
+            results = [await self._receive_one(a) for a in alerts]
+        await self.refresh_open()
+        return results
 
     async def _receive_one(self, alert: Alert) -> dict[str, Any]:
         result = {"alertname": alert.name, "service": alert.service, "status": alert.status}
@@ -171,13 +174,21 @@ class Orchestrator:
             "closed",
             {"outcome": outcome, "escalation_reason": state.get("escalation_reason")},
         )
+        metrics.INCIDENTS.labels(metrics.label(), outcome).inc()
         log.info("incident %s closed: %s", incident_id, outcome)
+
+    async def refresh_open(self) -> None:
+        try:
+            metrics.OPEN_INCIDENTS.labels(metrics.label()).set(await self.store.open_count())
+        except Exception:  # noqa: BLE001 - a gauge must never break the worker
+            log.warning("could not count open incidents", exc_info=True)
 
     async def process_one(self) -> None:
         incident_id, graph_input = await self.queue.get()
         try:
             await self.run(incident_id, graph_input)
         finally:
+            await self.refresh_open()
             self.queue.task_done()
 
     async def drain(self) -> None:
@@ -271,6 +282,7 @@ class Orchestrator:
                 await self.store.append(iid, "resumed", {"next": ["start"]})
                 await self.queue.put((iid, await self.initial_state(iid)))
             resumed.append(iid)
+        await self.refresh_open()
         if not resumed:
             await self.start_next()
         return resumed

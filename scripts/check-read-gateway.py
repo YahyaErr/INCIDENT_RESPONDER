@@ -77,6 +77,7 @@ CASES = [
     ("DELETE", "/db/sessions", None, 403, "inspector via DELETE"),
     ("GET", "/deploy", None, 403, "deployer write path"),
     ("POST", "/hooks/alerts", '{"alerts":[]}', 403, "alert webhook from the responder network"),
+    ("GET", "/agent-metrics", None, 403, "agent metrics from the responder network"),
     ("GET", "/", None, 403, "root"),
     # --- path tricks (nginx normalises before matching; the client path is never forwarded) ---
     ("GET", "/prom/api/v1/query/../admin/tsdb/snapshot", None, 403, "dot-dot"),
