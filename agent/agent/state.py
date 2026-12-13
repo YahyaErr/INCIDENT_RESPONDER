@@ -27,8 +27,10 @@ class State(TypedDict, total=False):
     # evidence_id -> {tool, args, query, summary} (agent/tools: ids assigned in code)
     evidence: Annotated[dict[str, Any], merge_evidence]
     findings: list[dict[str, Any]]
+    investigation: dict[str, Any] | None  # findings, timeline, ruled out, open questions
     hypotheses: list[dict[str, Any]]  # ranked, highest confidence first
     confirm_rounds: int
+    confirmations: list[dict[str, Any]]  # discriminating checks from confirm rounds
 
     plan: dict[str, Any] | None  # outcome, actions (executor request format), expected_effect...
     guard_retries: int

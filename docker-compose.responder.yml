@@ -167,6 +167,17 @@ services:
       EXECUTOR_URL: http://executor:8092
       RESPONDER_ID: ${RESPONDER_ID:-responder-1}
       AGENT_MODE: ${AGENT_MODE:-staged}
+      # Model per stage (empty = AGENT_MODEL); see agent/README.md.
+      AGENT_MODEL: ${AGENT_MODEL:-gemini-3.6-flash}
+      MODEL_TRIAGE: ${MODEL_TRIAGE:-}
+      MODEL_INVESTIGATE: ${MODEL_INVESTIGATE:-}
+      MODEL_ROOT_CAUSE: ${MODEL_ROOT_CAUSE:-}
+      MODEL_PLAN: ${MODEL_PLAN:-}
+      MODEL_POSTMORTEM: ${MODEL_POSTMORTEM:-}
+      POLICY_MIN_CONFIDENCE: ${POLICY_MIN_CONFIDENCE:-0.7}
+      APPROVAL_TIMEOUT_MIN: ${APPROVAL_TIMEOUT_MIN:-15}
+      VERIFY_HOLD_MIN: ${VERIFY_HOLD_MIN:-3}
+      VERIFY_TIMEOUT_MIN: ${VERIFY_TIMEOUT_MIN:-10}
       CATALOG_DIR: /catalog
       # Only the Gemini client uses HTTPS; everything internal is plain HTTP and goes direct.
       HTTPS_PROXY: http://egress-proxy:8888

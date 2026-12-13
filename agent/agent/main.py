@@ -17,8 +17,10 @@ import asyncio
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -26,9 +28,12 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from agent.alerts import parse_webhook
+from agent.config import DEFAULT_MODEL, MODEL_VARS, Config
 from agent.graph import build_graph
+from agent.llm import gemini
 from agent.nodes import assemble
 from agent.orchestrator import DecisionError, Orchestrator, Settings
+from agent.stages import Deps
 from agent.store import Store
 from common.app import create_app
 from common.config import BaseServiceSettings
@@ -44,6 +49,42 @@ class AgentSettings(BaseServiceSettings):
     approval_timeout_min: float = 15
     correlation_window_min: float = 15
     recursion_limit: int = 200
+    read_gateway_url: str = "http://read-gateway:8080"
+    executor_url: str = "http://executor:8092"
+    catalog_dir: str = "/catalog"
+    agent_model: str = DEFAULT_MODEL  # default for every stage
+    model_triage: str = ""
+    model_investigate: str = ""
+    model_root_cause: str = ""
+    model_plan: str = ""
+    model_postmortem: str = ""
+    llm_timeout_s: float = 180
+    llm_retries: int = 4
+    agent_max_incident_tokens: int = 1_500_000
+    policy_min_confidence: float = 0.7
+    verify_interval_s: float = 15
+    verify_hold_min: float = 3
+    verify_timeout_min: float = 10
+
+    def config(self) -> Config:
+        chosen = {
+            "MODEL_TRIAGE": self.model_triage,
+            "MODEL_INVESTIGATE": self.model_investigate,
+            "MODEL_ROOT_CAUSE": self.model_root_cause,
+            "MODEL_PLAN": self.model_plan,
+            "MODEL_POSTMORTEM": self.model_postmortem,
+        }
+        return Config(
+            models={stage: chosen[var] or self.agent_model for stage, var in MODEL_VARS.items()},
+            max_incident_tokens=self.agent_max_incident_tokens,
+            llm_timeout_s=self.llm_timeout_s,
+            llm_retries=self.llm_retries,
+            min_confidence=self.policy_min_confidence,
+            verify_interval_s=self.verify_interval_s,
+            verify_hold_s=self.verify_hold_min * 60,
+            verify_timeout_s=self.verify_timeout_min * 60,
+            responder_id=f"agent-{self.agent_mode}",
+        )
 
 
 settings = AgentSettings()
@@ -72,7 +113,21 @@ async def lifespan(app):
     saver = AsyncPostgresSaver(saver_pool)
     await saver.setup()
     mode = settings.agent_mode
-    graph = build_graph(assemble(store, mode), mode).compile(checkpointer=saver)
+    config = settings.config()
+    # Reads go to the read gateway, dry runs and approved actions to the executor; the model API
+    # through HTTPS_PROXY (egress-proxy). Nothing else is reachable from the responder.
+    gateway = httpx.AsyncClient(base_url=settings.read_gateway_url, timeout=35)
+    executor = httpx.AsyncClient(base_url=settings.executor_url, timeout=400)
+    deps = Deps(
+        store=store,
+        config=config,
+        catalog_dir=Path(settings.catalog_dir),
+        gateway=gateway,
+        executor=executor,
+        model_factory=lambda stage, name: gemini(stage, name, config),
+    )
+    log.info("models: %s", ", ".join(f"{k}={v}" for k, v in config.models.items()))
+    graph = build_graph(assemble(store, mode, deps=deps), mode).compile(checkpointer=saver)
     orch = Orchestrator(
         store,
         graph,
@@ -93,6 +148,8 @@ async def lifespan(app):
     finally:
         for task in tasks:
             task.cancel()
+        await gateway.aclose()
+        await executor.aclose()
         await saver_pool.close()
         await store_pool.close()
 

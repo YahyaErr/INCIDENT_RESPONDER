@@ -13,6 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_ENV = {
     "READ_GATEWAY_URL", "EXECUTOR_URL", "RESPONDER_ID",  # Phase 4
     "AGENT_MODE", "CATALOG_DIR", "HTTPS_PROXY", "NO_PROXY", "LANGCHAIN_TRACING_V2",  # Phase 5
+    "AGENT_MODEL", "MODEL_TRIAGE", "MODEL_INVESTIGATE", "MODEL_ROOT_CAUSE", "MODEL_PLAN",
+    "MODEL_POSTMORTEM", "POLICY_MIN_CONFIDENCE", "APPROVAL_TIMEOUT_MIN", "VERIFY_HOLD_MIN",
+    "VERIFY_TIMEOUT_MIN",
     "OPS_DATABASE_URL", "GOOGLE_API_KEY",  # the agent's two secrets (secrets/responder.env)
 }  # fmt: skip
 NETWORKS = {"responder", "ops", "egress", "approval"}

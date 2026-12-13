@@ -1,8 +1,8 @@
 """Graph nodes that are plain code, plus the wiring that records node-level events.
 
-Part A: await_approval, escalate and postmortem record their events; the LLM stages (triage ...
-plan, single) and the guard/execute/verify nodes are placeholders until Parts C and D. A
-placeholder stage fails with a clear reason, so a real incident goes safely to escalate.
+await_approval, escalate and postmortem record their events; the LLM stages (triage ... plan,
+single) come from stages.py when `deps` is given. What is not built yet is a placeholder that
+fails with a clear reason, so a real incident goes safely to escalate.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from langgraph.types import interrupt
 
 from agent.graph import NodeFn, node_names
 from agent.routing import MAX_FIX_ATTEMPTS, MAX_GUARD_RETRIES
+from agent.stages import LLM_STAGES, Deps, stage_node
 from agent.state import State
 from agent.store import Store
 
@@ -131,11 +132,19 @@ def recorded(store: Store, name: str, fn: NodeFn) -> NodeFn:
     return node
 
 
-def assemble(store: Store, mode: str, overrides: Mapping[str, NodeFn] | None = None) -> dict:
-    """All nodes for `mode`: code nodes, placeholders for later parts, then overrides."""
+def assemble(
+    store: Store,
+    mode: str,
+    overrides: Mapping[str, NodeFn] | None = None,
+    deps: Deps | None = None,
+) -> dict:
+    """All nodes for `mode`: code nodes, the LLM stages (with deps), placeholders for what is
+    not built yet, then overrides (tests)."""
     code = CodeNodes(store)
     nodes: dict[str, NodeFn] = {n: placeholder(n) for n in node_names(mode)}
     nodes.update(escalate=code.escalate, postmortem=code.postmortem)
+    if deps is not None:
+        nodes.update({n: stage_node(n, deps) for n in node_names(mode) if n in LLM_STAGES})
     nodes.update(overrides or {})
     # await_approval records its own events (it re-runs on resume); every other node is wrapped.
     wrapped = {n: recorded(store, n, fn) for n, fn in nodes.items()}

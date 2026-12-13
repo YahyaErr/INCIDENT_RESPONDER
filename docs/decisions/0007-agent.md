@@ -160,3 +160,44 @@ fixtures, the text the model will read.
 - A runbook longer than 1300 characters comes in parts (`part=2`); the model has to ask.
 - `compare_windows` without a known t0 uses the hour before now as the baseline (said in the
   summary).
+
+## Part C: LLM stages
+
+### A stage is a subgraph
+`agent/agent/stages.py`: each LLM stage (triage, investigate, root_cause, confirm, plan, single)
+is its own compiled StateGraph, run by the outer graph's node:
+`START -> model -> tools -> model ... -> answer [-> answer] -> END`. The edges are code: a model
+reply with tool calls goes to `tools`, one without goes to `answer`; a limit or a failed model
+call ends the stage with `stage_error`, which the outer routing sends to escalate. The model
+decides which tools to call and when it is ready to answer, never which node runs next.
+
+- Limits (config.py, per stage): steps (model calls with tools: triage 5, investigate 15,
+  root_cause 6, confirm 6, plan 5, single 25), seconds and tokens, plus tokens per incident.
+  On its last step the model is told not to call tools; if it still does, the step limit is
+  reached. Any limit -> `stage_error` -> escalate.
+- Structured answers: `with_structured_output(schema, method="json_schema", include_raw=True)`
+  (Gemini's response JSON schema), then checks in code (`schemas.problems`): every cited
+  evidence id exists, every hypothesis cites support, planned actions convert to executor
+  parameters (`to_params`, typed by policy.yaml). One repair round with the problems listed;
+  a second failure fails the stage. Planned actions use flat optional fields (not a free-form
+  object) because Gemini schemas want declared properties.
+- Model calls (`llm.py`): the library's retries are off; we retry transient errors (429, 5xx,
+  timeouts, connection) 4 times with exponential backoff and never retry refusals (auth, bad
+  request, unknown model, context overflow). Each attempt is an `llm_call` event with model,
+  prompt name and version, attempt, latency, tokens and the tool calls asked for. Gemini answered
+  503 "high demand" during development and took 20-80 s per call; the retries and the stage
+  time limits are sized for that.
+- The case file (`case_file`): alerts, earlier stage outputs, the history of the current
+  incident (guard refusal, human decision, execution, verification) and the evidence so far as
+  full summaries, newest first, within 40k characters (older ones as one-line index entries).
+  Each stage starts a fresh conversation from it, so a resumed stage is the same as a first run.
+- Prompts: `agent/agent/prompts/*.md` with `version:` front matter, recorded per llm_call. They
+  hold general responder guidance only; check-no-leaks scans them.
+- Models: `AGENT_MODEL` (default gemini-3.6-flash) or `MODEL_TRIAGE`, `MODEL_INVESTIGATE`
+  (also single), `MODEL_ROOT_CAUSE` (also confirm), `MODEL_PLAN`, `MODEL_POSTMORTEM`.
+
+### Trade-offs (Part C)
+- A crash inside a stage re-runs the stage from its start on resume (reads only; ids continue).
+- The structured answer is a separate model call from the reasoning steps: one more call per
+  stage, but the tool loop stays a normal tool-calling conversation and the answer is checked
+  against a schema.

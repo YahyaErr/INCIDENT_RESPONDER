@@ -15,10 +15,12 @@ Decisions: ../docs/decisions/0007-agent.md.
 | `agent/store.py`, `agent/migrations/` | incident store on ops-db: incidents, append-only events, proposals |
 | `agent/alerts.py` | Alertmanager webhook parsing |
 | `agent/tools/` | the 18 read tools (`registry.py`: which stage gets which), `base.py` (results, evidence ids, redaction), `summarize.py` (series stats, change points, error signatures) |
+| `agent/stages.py` | LLM stages as subgraphs (model -> tools -> answer), limits, the case file |
+| `agent/llm.py`, `agent/schemas.py`, `agent/prompts/` | model calls (retries, llm_call events), answer schemas and checks, versioned prompts |
+| `agent/config.py`, `agent/metrics.py` | limits and models; agent_* metrics |
 
-Status: Parts A (infrastructure, incident store, graph skeleton) and B (read tools). The LLM
-stages, guard, execution, verification and postmortem are placeholders until Parts C-E: a real
-alert opens an incident and escalates with "triage: not implemented yet".
+Status: Parts A-C (infrastructure, read tools, LLM stages). Guard, execution, verification and
+the postmortem narrative come in Parts D-E: until then a plan escalates at the guard.
 
 ## Tools
 Each is a LangChain `@tool` with a pydantic argument schema (enums for services, runbooks and

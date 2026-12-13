@@ -155,9 +155,9 @@ for app in sorted(apps):
 print(f"inspector: sessions, locks, long transactions, detail of {len(apps)} applications")
 
 # 5. Files the agent reads, and the text the model sees: tool descriptions and summaries
-#    (agent/agent/tools/), prompts (agent/prompts/), recorded tool output (agent/tests/fixtures/).
+#    (agent/agent/tools/), prompts (agent/agent/prompts/), recorded tool output (agent/tests/fixtures/).
 files = [p for p in Path("catalog").rglob("*") if p.is_file()] + [Path("docs/metrics.md")]
-for folder, pattern in (("agent/agent/tools", "*.py"), ("agent/prompts", "*.md"),
+for folder, pattern in (("agent/agent/tools", "*.py"), ("agent/agent/prompts", "*.md"),
                         ("agent/tests/fixtures", "*.json.gz")):
     files += sorted(Path(folder).glob(pattern))
 for path in files:

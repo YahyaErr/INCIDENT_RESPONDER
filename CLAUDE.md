@@ -18,7 +18,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 2. Observability  <- done
 3. Chaos + deployer  <- done
 4. Executor + safety  <- done
-5. Agent v1  <- in progress (Parts A, B done)
+5. Agent v1  <- in progress (Parts A-C done)
 6. Eval
 7. Agent v2 + 40 scenarios
 8. UI
@@ -48,7 +48,7 @@ Only build the current phase. Don't pull later-phase work forward.
 - infra/read-gateway/  nginx allowlist: the responder's only read path
 - responder/  the responder container: tools.py (q, logs, changes, alerts, db, act), tests/
 - agent/  LLM incident responder (Phase 5): agent/agent/{main,orchestrator,graph,routing,nodes,
-  state,store,alerts}.py, migrations/*.sql (incident store), tools/ (read tools), tests/
+  state,store,alerts,stages,llm,schemas,config,metrics}.py, prompts/*.md, migrations/*.sql (incident store), tools/ (read tools), tests/
   (throwaway Postgres in Docker; tests/fixtures/ recorded tool output)
 - infra/ops-db/  the agent's Postgres (pg_hba, role agent); infra/egress-proxy/  tinyproxy (Gemini
   API only); infra/approval-gateway/  nginx publishing the proposal API on 127.0.0.1:8095
@@ -303,8 +303,13 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   Reads only through read-gateway; check_action = executor dry run. Never put give-away words in
   tool descriptions (check-no-leaks scans agent/agent/tools, agent/prompts, fixtures).
   `make record-tool-fixtures name=` records fixtures from the live stack.
-- The LLM stages and guard/execute/verify are placeholders until Parts C-D (a real alert
-  escalates with "triage: not implemented yet").
+- LLM stages (agent/agent/stages.py, Part C): each a subgraph model -> tools -> ... -> answer
+  (structured, checked in code: evidence ids exist, actions convert; one repair). Limits per
+  stage (steps/seconds/tokens, config.py) -> stage_error -> escalate. llm.py retries transient
+  errors and records every attempt (llm_call: model, prompt@version, tokens, latency). Prompts
+  agent/agent/prompts/*.md (version front matter; no give-away words). Models: AGENT_MODEL
+  (gemini-3.6-flash) or MODEL_TRIAGE/INVESTIGATE/ROOT_CAUSE/PLAN/POSTMORTEM.
+- guard/execute/verify are placeholders until Part D (a plan escalates at the guard).
 - Host API through approval-gateway (127.0.0.1:${APPROVAL_PORT:-8095}): GET /proposals,
   /proposals/{id}, POST /proposals/{id}/decision, GET /incidents, /incidents/{id}.
 - GOOGLE_API_KEY: put it in secrets/host.env, then `make secrets` (never generated).
