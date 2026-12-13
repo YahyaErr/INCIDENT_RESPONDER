@@ -26,7 +26,8 @@ export COMPOSE CHAOS_COMPOSE
 
 .DEFAULT_GOAL := help
 .PHONY: help secrets build up down reset ps logs seed smoke lint test load targets alerts check-obs images deploy deploys \
-        scenarios inject soft-reset verify-scenario verify-all keys approve responder-shell check-responder-isolation test-executor check-read-gateway check-no-leaks drill drill-done eval
+        scenarios inject soft-reset verify-scenario verify-all keys approve responder-shell check-responder-isolation test-executor check-read-gateway check-no-leaks drill drill-done eval \
+        record-tool-fixtures pending review reject incidents incident postmortem graph
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -162,6 +163,19 @@ approve: export APPROVE_PARAMS = $(params)
 approve: export APPROVE_APPROVER = $(approver)
 approve: .env ## Dry-run, confirm, sign: make approve action=restart incident=inc-0001 params='{"service":"orders"}' [approver=]
 	@uv run --quiet --frozen --package executor python scripts/approve.py
+
+pending: .env ## The agent's proposals waiting for a human decision
+	@uv run --quiet --frozen --package executor python scripts/review.py pending
+
+review: export REVIEW_APPROVER = $(approver)
+review: .env ## Review a proposal, y/N on the terminal, sign one token per action: make review id=<proposal> [approver=]
+	@test -n "$(id)" || { echo "usage: make review id=<proposal>"; exit 1; }
+	@uv run --quiet --frozen --package executor python scripts/review.py review "$(id)"
+
+reject: export REVIEW_APPROVER = $(approver)
+reject: .env ## Reject a proposal: make reject id=<proposal> reason='...'
+	@test -n "$(id)" -a -n "$(reason)" || { echo "usage: make reject id=<proposal> reason='...'"; exit 1; }
+	@uv run --quiet --frozen --package executor python scripts/review.py reject "$(id)" "$(reason)"
 
 responder-shell: .env ## Shell in the responder container (q, logs, changes, alerts, db, act)
 	$(COMPOSE) exec responder sh

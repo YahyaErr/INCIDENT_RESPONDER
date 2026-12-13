@@ -201,3 +201,35 @@ decides which tools to call and when it is ready to answer, never which node run
 - The structured answer is a separate model call from the reasoning steps: one more call per
   stage, but the tool loop stays a normal tool-calling conversation and the answer is checked
   against a schema.
+
+## Part D: guard, approval, execution, verification
+
+- guard (`guard.py`, code only): 1-4 actions, none twice; the hypothesis' confidence at least
+  POLICY_MIN_CONFIDENCE (0.7); each action allowed by catalog/policy.yaml read from disk
+  (never_touch, actions per service, config keys with type and range, replicas, known feature
+  flags); then the executor's dry run for this incident (policy, rate limits, locks, live
+  preconditions). All problems go back to the planner in one `guard_reason`; after 2 returns
+  the third refusal escalates. The guard duplicates the executor's policy on purpose: it
+  catches a bad plan before a human sees it, and the executor stays the final word.
+- await_approval: `interrupt()`; the proposal API on 127.0.0.1:8095 resumes it. On the host,
+  `make pending`, `make review id=` (shows the root cause, the plan, the cited evidence with
+  their queries, dry-runs every action, asks once on the terminal, signs one token per action
+  with the approver key exactly like `make approve`, posts the decision) and
+  `make reject id= reason=`. "n" asks for a reason (empty leaves it pending). Nothing is signed
+  if any dry run refuses. APPROVAL_TIMEOUT_MIN (15) resumes as timeout -> escalate.
+- execute (`execute.py`): each action with its own token, X-Responder-Id agent-<mode>, in
+  order, stop at the first failure; tokens leave the state afterwards. A crash between the call
+  and its event re-runs into 409 (token used) and escalates: never twice.
+- verify (`verify.py`): every 15 s, the SLOs (slos.yaml) of every affected service (error
+  ratio, p95; notifier queue depth and time since the last job; no traffic meets the SLO) and
+  no firing non-info alert on an affected component. Recovered after VERIFY_HOLD_MIN (3) of
+  passing checks in a row; not recovered at VERIFY_TIMEOUT_MIN (10). resolved_at = start of the
+  passing stretch. Not recovered: back to root cause (with the failed fix in the case file) if
+  fewer than 2 fixes were tried, else escalate. The model is not asked whether it worked.
+
+### Trade-offs (Part D)
+- One approval covers all actions of a proposal (one question, one token each): simpler for
+  the human, and each token still binds one action's exact parameters.
+- Verification blocks the single worker for up to 10 minutes; other incidents wait queued.
+- Verification uses the same SLO queries for every incident; a scenario-specific resolution
+  check (e.g. DB sessions back under half of max_connections) shows only through its alerts.

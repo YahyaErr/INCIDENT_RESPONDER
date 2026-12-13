@@ -7,6 +7,7 @@ import json
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 from langchain_core.messages import AIMessage
@@ -149,6 +150,9 @@ class FakeSystem:
     firing: list[dict] = field(default_factory=list)
     refuse: dict[str, tuple[int, str]] = field(default_factory=dict)  # action -> (status, reason)
     fail_actions: set[str] = field(default_factory=set)
+    # what an executed action changes, e.g. {"rollback": {"errors": 0.0}}; empty = no effect
+    fixes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    crash_once: set[str] = field(default_factory=set)  # actions whose first call "kills" us
     requests: list[httpx.Request] = field(default_factory=list)
     executed: list[dict] = field(default_factory=list)
 
@@ -208,11 +212,16 @@ class FakeSystem:
         if dry:
             return httpx.Response(200, json={"decision": "dry_run", "reason": "checks 4-6 passed",
                                              "checks": {}, "params_hash": "h"})  # fmt: skip
+        if action in self.crash_once:
+            self.crash_once.discard(action)
+            raise RuntimeError("process killed")
         self.executed.append({"action": action, "body": body,
                               "token": request.headers.get("authorization"),
                               "responder": request.headers.get("x-responder-id")})  # fmt: skip
         if action in self.fail_actions:
             return httpx.Response(500, json={"decision": "failed", "reason": "target not healthy"})
+        for name, value in self.fixes.get(action, {}).items():
+            setattr(self, name, value)
         return httpx.Response(200, json={"decision": "executed", "reason": "done", "audit_id": 7})
 
 
@@ -240,9 +249,21 @@ FAST = {
 }
 
 
-def make_deps(store, llm: FakeLLM, system: FakeSystem, clock=lambda: NOW, **config) -> Deps:
-    async def no_sleep(seconds: float) -> None:
-        return None
+@dataclass
+class Clock:
+    """Time for tools and verification; sleeping moves it forward instantly."""
+
+    now: float = NOW
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def make_deps(store, llm: FakeLLM, system: FakeSystem, clock=None, **config) -> Deps:
+    clock = clock or Clock()
 
     cfg = Config(limits={**FAST, **config.pop("limits", {})}, llm_backoff_s=0, **config)
     return Deps(
@@ -257,7 +278,7 @@ def make_deps(store, llm: FakeLLM, system: FakeSystem, clock=lambda: NOW, **conf
         ),
         model_factory=llm.factory,
         clock=clock,
-        sleep=no_sleep,
+        sleep=clock.sleep,
     )
 
 

@@ -18,7 +18,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 2. Observability  <- done
 3. Chaos + deployer  <- done
 4. Executor + safety  <- done
-5. Agent v1  <- in progress (Parts A-C done)
+5. Agent v1  <- in progress (Parts A-D done)
 6. Eval
 7. Agent v2 + 40 scenarios
 8. UI
@@ -91,6 +91,8 @@ Only build the current phase. Don't pull later-phase work forward.
   migration 409), asks once on the terminal before signing its test tokens
 - `make keys [force=1]`: approver Ed25519 key pair (secrets/approver/approver.key host only;
   secrets/approver/public/approver.pub mounted into the executor); force=1 rotates
+- `make pending`, `make review id=<proposal>`, `make reject id=<proposal> reason=...`: the agent's
+  proposals (scripts/review.py; review asks y/N on the terminal, a human answers)
 - `make approve action=<a> incident=<id> params='<json>' [approver=]`: executor dry run, summary,
   "Approve? [y/N]" on the terminal, prints a 5-minute single-use token (stdout only);
   log of issued jtis in secrets/approver/issued.jsonl. A human answers the prompt, never a script.
@@ -309,7 +311,13 @@ enforces it (words, scenario ids, flag names and params, control port paths).
   errors and records every attempt (llm_call: model, prompt@version, tokens, latency). Prompts
   agent/agent/prompts/*.md (version front matter; no give-away words). Models: AGENT_MODEL
   (gemini-3.6-flash) or MODEL_TRIAGE/INVESTIGATE/ROOT_CAUSE/PLAN/POSTMORTEM.
-- guard/execute/verify are placeholders until Part D (a plan escalates at the guard).
+- Part D: guard.py (code: <= 4 actions, confidence >= POLICY_MIN_CONFIDENCE 0.7, policy.yaml
+  from disk, executor dry run; refusal -> plan, max 2 returns, then escalate), execute.py (one
+  token per action, X-Responder-Id agent-<mode>, stop at first failure), verify.py (SLOs of
+  affected services + their non-info alerts every 15 s; hold VERIFY_HOLD_MIN 3, timeout
+  VERIFY_TIMEOUT_MIN 10; not recovered -> root_cause again, 2 fixes max). Host: `make pending`,
+  `make review id=` (y/N on the terminal by a human, signs one token per action, posts the
+  decision), `make reject id= reason=` (scripts/review.py).
 - Host API through approval-gateway (127.0.0.1:${APPROVAL_PORT:-8095}): GET /proposals,
   /proposals/{id}, POST /proposals/{id}/decision, GET /incidents, /incidents/{id}.
 - GOOGLE_API_KEY: put it in secrets/host.env, then `make secrets` (never generated).

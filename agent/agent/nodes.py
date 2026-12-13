@@ -12,11 +12,14 @@ from typing import Any
 
 from langgraph.types import interrupt
 
+from agent.execute import execute_node
 from agent.graph import NodeFn, node_names
+from agent.guard import guard_node
 from agent.routing import MAX_FIX_ATTEMPTS, MAX_GUARD_RETRIES
 from agent.stages import LLM_STAGES, Deps, stage_node
 from agent.state import State
 from agent.store import Store
+from agent.verify import verify_node
 
 
 def proposal_id(state: State) -> str:
@@ -145,6 +148,7 @@ def assemble(
     nodes.update(escalate=code.escalate, postmortem=code.postmortem)
     if deps is not None:
         nodes.update({n: stage_node(n, deps) for n in node_names(mode) if n in LLM_STAGES})
+        nodes.update(guard=guard_node(deps), execute=execute_node(deps), verify=verify_node(deps))
     nodes.update(overrides or {})
     # await_approval records its own events (it re-runs on resume); every other node is wrapped.
     wrapped = {n: recorded(store, n, fn) for n, fn in nodes.items()}

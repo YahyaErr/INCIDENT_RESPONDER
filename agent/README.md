@@ -18,9 +18,14 @@ Decisions: ../docs/decisions/0007-agent.md.
 | `agent/stages.py` | LLM stages as subgraphs (model -> tools -> answer), limits, the case file |
 | `agent/llm.py`, `agent/schemas.py`, `agent/prompts/` | model calls (retries, llm_call events), answer schemas and checks, versioned prompts |
 | `agent/config.py`, `agent/metrics.py` | limits and models; agent_* metrics |
+| `agent/guard.py`, `agent/execute.py`, `agent/verify.py` | code nodes: plan checks and dry runs, approved actions with their tokens, SLO verification |
 
-Status: Parts A-C (infrastructure, read tools, LLM stages). Guard, execution, verification and
-the postmortem narrative come in Parts D-E: until then a plan escalates at the guard.
+Status: Parts A-D (infrastructure, read tools, LLM stages, guard/approval/execution/verification).
+The postmortem narrative comes in Part E.
+
+Approving on the host: `make pending`, then `make review id=<proposal>` (dry runs, one y/N
+question answered by a person, one signed token per action) or `make reject id=<proposal>
+reason='...'`.
 
 ## Tools
 Each is a LangChain `@tool` with a pydantic argument schema (enums for services, runbooks and
