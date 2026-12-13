@@ -18,7 +18,7 @@ prettier (UI); GitHub Actions. See docs/decisions/0001-tech-stack.md.
 2. Observability  <- done
 3. Chaos + deployer  <- done
 4. Executor + safety  <- done
-5. Agent v1  <- in progress (Part A done)
+5. Agent v1  <- in progress (Parts A, B done)
 6. Eval
 7. Agent v2 + 40 scenarios
 8. UI
@@ -48,7 +48,8 @@ Only build the current phase. Don't pull later-phase work forward.
 - infra/read-gateway/  nginx allowlist: the responder's only read path
 - responder/  the responder container: tools.py (q, logs, changes, alerts, db, act), tests/
 - agent/  LLM incident responder (Phase 5): agent/agent/{main,orchestrator,graph,routing,nodes,
-  state,store,alerts}.py, migrations/*.sql (incident store), tests/ (throwaway Postgres in Docker)
+  state,store,alerts}.py, migrations/*.sql (incident store), tools/ (read tools), tests/
+  (throwaway Postgres in Docker; tests/fixtures/ recorded tool output)
 - infra/ops-db/  the agent's Postgres (pg_hba, role agent); infra/egress-proxy/  tinyproxy (Gemini
   API only); infra/approval-gateway/  nginx publishing the proposal API on 127.0.0.1:8095
 - eval/  eval harness
@@ -80,7 +81,9 @@ Only build the current phase. Don't pull later-phase work forward.
 - `make deploy s=<service> tag=<x.y.z> [msg=] [actor=]`, `make deploys [s=] [since=2h]`
 - `make scenarios`, `make inject id=S03` (inject only), `make soft-reset` (back to baseline)
 - `make verify-scenario id=S03`, `make verify-all`: reset, load, inject, expected alerts in time, reset
-- `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, inspector views, catalog/ free of give-aways
+- `make check-no-leaks`: Loki, Prometheus names/labels, deploy history, inspector views, catalog/,
+  agent tool code/prompts/fixtures free of give-aways
+- `make record-tool-fixtures name=<n>`: record agent tool fixtures from the live stack
 - `make check-read-gateway`: from the responder network, allowed reads 200, everything else 403
 - `make responder-shell`: shell in the responder container; `make check-responder-isolation`: from
   inside it, reads and dry runs work and everything else is blocked (+ config/env checked from the
@@ -292,8 +295,16 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 - Incident store (agent/agent/migrations/, ops-db database ops, role agent): incidents (status
   queued|open|awaiting_approval|closed), events (append-only, triggers refuse UPDATE/DELETE/
   TRUNCATE, seq per incident), proposals (pending -> approved|rejected|timeout once).
-- Part A: the LLM stages and guard/execute/verify are placeholders (a real alert escalates with
-  "triage: not implemented yet"). Parts B-E add the tools, stages, guard, verify, postmortem.
+- Tools (agent/agent/tools/, Part B): 18 `@tool`s with pydantic schemas (enums, bounded windows)
+  returning (content, artifact). Content = `<tool_output tool= evidence=>` with the exact query
+  and a summary computed in code (<= 1500 chars), redacted. Evidence ids E1.. assigned in code on
+  success only, continuing across stages (ToolContext.seed). Failures are `error:` results,
+  never exceptions. Stage tool sets fixed in registry.py (check_action only in plan/single).
+  Reads only through read-gateway; check_action = executor dry run. Never put give-away words in
+  tool descriptions (check-no-leaks scans agent/agent/tools, agent/prompts, fixtures).
+  `make record-tool-fixtures name=` records fixtures from the live stack.
+- The LLM stages and guard/execute/verify are placeholders until Parts C-D (a real alert
+  escalates with "triage: not implemented yet").
 - Host API through approval-gateway (127.0.0.1:${APPROVAL_PORT:-8095}): GET /proposals,
   /proposals/{id}, POST /proposals/{id}/decision, GET /incidents, /incidents/{id}.
 - GOOGLE_API_KEY: put it in secrets/host.env, then `make secrets` (never generated).

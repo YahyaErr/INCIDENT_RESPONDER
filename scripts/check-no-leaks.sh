@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # No-leak check (CLAUDE.md "No-leak rule"): everything the agent will see must look like a real
 # production incident. Searches Loki (all logs in the window), Prometheus (metric names and
-# every label value), the deployer API (change history) and catalog/ (plus docs/metrics.md)
-# for words that would give the answer away. Exit 1 on any finding.
+# every label value), the deployer API (change history), catalog/ (plus docs/metrics.md) and
+# the agent's tool code, prompts and recorded tool fixtures for words that would give the
+# answer away. Exit 1 on any finding.
 #   LEAK_WINDOW=24h ./scripts/check-no-leaks.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +11,7 @@ set -a; . ./.env; . ./secrets/host.env; set +a
 
 export LEAK_WINDOW="${LEAK_WINDOW:-24h}"
 exec python3 - <<'PY'
-import base64, json, os, re, sys, time, urllib.parse, urllib.request
+import base64, gzip, json, os, re, sys, time, urllib.parse, urllib.request
 from pathlib import Path
 
 ids = sorted(p.name.split("-")[0] for p in Path("chaos/scenarios").glob("S*.yaml"))
@@ -153,12 +154,17 @@ for app in sorted(apps):
     report("inspector", f"sessions/detail {app}", detail.stdout)
 print(f"inspector: sessions, locks, long transactions, detail of {len(apps)} applications")
 
-# 5. Files the agent reads.
+# 5. Files the agent reads, and the text the model sees: tool descriptions and summaries
+#    (agent/agent/tools/), prompts (agent/prompts/), recorded tool output (agent/tests/fixtures/).
 files = [p for p in Path("catalog").rglob("*") if p.is_file()] + [Path("docs/metrics.md")]
+for folder, pattern in (("agent/agent/tools", "*.py"), ("agent/prompts", "*.md"),
+                        ("agent/tests/fixtures", "*.json.gz")):
+    files += sorted(Path(folder).glob(pattern))
 for path in files:
-    for n, line in enumerate(path.read_text().splitlines(), 1):
+    text = gzip.decompress(path.read_bytes()).decode() if path.suffix == ".gz" else path.read_text()
+    for n, line in enumerate(text.splitlines(), 1):
         report("file", f"{path}:{n}", line)
-print(f"files: {len(files)} checked (catalog/, docs/metrics.md)")
+print(f"files: {len(files)} checked (catalog/, docs/metrics.md, agent tools/prompts/fixtures)")
 
 if findings:
     print(f"\nFAIL: {len(findings)} leak(s)")

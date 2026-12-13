@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Annotated, Any, TypedDict
 
 
-def merge_evidence(left: dict[str, str] | None, right: dict[str, str] | None) -> dict[str, str]:
+def merge_evidence(left: dict[str, Any] | None, right: dict[str, Any] | None) -> dict[str, Any]:
     """Evidence ids are assigned once (E1, E2, ...); later entries never overwrite earlier ones."""
     out = dict(left or {})
     for key, value in (right or {}).items():
@@ -24,7 +24,8 @@ class State(TypedDict, total=False):
     alerts: list[dict[str, Any]]  # alerts known when the graph started (more arrive as events)
 
     triage: dict[str, Any] | None
-    evidence: Annotated[dict[str, str], merge_evidence]  # evidence_id -> short summary
+    # evidence_id -> {tool, args, query, summary} (agent/tools: ids assigned in code)
+    evidence: Annotated[dict[str, Any], merge_evidence]
     findings: list[dict[str, Any]]
     hypotheses: list[dict[str, Any]]  # ranked, highest confidence first
     confirm_rounds: int

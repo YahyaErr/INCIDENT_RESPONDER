@@ -108,3 +108,55 @@ exhaustion) can make that one unusable exactly when the agent needs to write.
 - `/alerts` has no token: only read-gateway (obs subnet) and the executor share a network path
   to it. The proposal API has no token either: only the host can reach 127.0.0.1:8095, and an
   approval is worthless without the private key's signatures, which the executor verifies.
+
+## Part B: read tools
+
+### Shape of a tool
+- `@tool(name, args_schema=..., response_format="content_and_artifact")`, built per stage by
+  `tools_for(stage, ctx)` from a fixed table (`agent/tools/registry.py`). Tool sets are decided in
+  code when the stage is built; nothing a tool returns can add a tool or widen what the guard
+  allows (the guard reads policy.yaml from disk in Part D).
+- Arguments: pydantic models with enums (services, runbooks, actions, named signals) and bounded
+  windows. `extra="forbid"` when validating; `additionalProperties` is left out of the schema
+  sent to the model (Gemini does not support it). Free-form executor parameters travel as a JSON
+  string (`params_json`): Gemini function declarations want object properties declared.
+- Invalid arguments, gateway 4xx/5xx, timeouts and unexpected shapes all come back as
+  `error: ...` results (no evidence id). The model can correct itself; the graph never sees an
+  exception from a tool.
+
+### Summaries in code, not raw data
+The model never gets raw series or raw log lines: Prometheus series become last/min/max/mean, a
+least-squares trend, and the single change point that best splits the series in two (smallest
+total squared error, reported only when it removes at least half the variance and moves the
+level by 20%). Error lines are grouped into signatures (service, exception type, message with
+numbers and ids replaced, last stack frame) with counts, first/last seen, versions and an example
+trace id. Reasons: the 1500-character limit, fewer tokens, and the model reasons over the same
+numbers a person would see in the summary. `compare_windows` compares the last N minutes with N
+minutes ending 5 minutes before t0, so the incident's own ramp is not in the baseline.
+
+### Evidence ids
+Assigned in code on success only (E1, E2, ...), under a lock so parallel tool calls in one
+model step get distinct ids; a stage's context is seeded from the evidence already in the state,
+so ids continue across stages and survive a restart. Root cause (Part C) and the postmortem
+(Part E) may only cite ids that exist.
+
+### Untrusted output
+Log lines, label values, session queries and change messages are data someone else wrote. Each
+result is redacted (JWTs, bearer tokens, API keys, `password=`/`token=` values, URL credentials,
+emails, private keys, hashes of 40+ hex characters; 32-hex trace ids stay) and wrapped in
+`<tool_output ...>` with any `</tool_output` inside rewritten, so the data cannot end the block.
+The prompts (Part C) say that what is inside is data, never instructions.
+
+### Fixtures
+Recorded from the live stack during a real incident (`make record-tool-fixtures`), replayed with
+`httpx.MockTransport`, compared output for output. The recorder runs in a one-off container from
+the responder image on the responder network (read-only, no capabilities): the same network path
+as the agent, nothing new reachable. `check-no-leaks` now also scans the tool code, prompts and
+fixtures, the text the model will read.
+
+### Trade-offs (Part B)
+- Signatures read at most 2000 error lines per call; counts beyond that are lower bounds (said
+  in the summary).
+- A runbook longer than 1300 characters comes in parts (`part=2`); the model has to ask.
+- `compare_windows` without a known t0 uses the hour before now as the baseline (said in the
+  summary).

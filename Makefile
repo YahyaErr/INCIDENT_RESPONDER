@@ -141,6 +141,17 @@ check-read-gateway: .env ## Read gateway allowlist: allowed reads 200, everythin
 		-v $(CURDIR)/scripts/check-read-gateway.py:/check.py:ro --entrypoint python \
 		incident-lab/inspector:1.0.0 /check.py
 
+record-tool-fixtures: .env ## Record agent tool fixtures from the live stack: make record-tool-fixtures name=<fixture>
+	@test -n "$(name)" || { echo "usage: make record-tool-fixtures name=<fixture>"; exit 1; }
+	@docker run --rm --network $(MAIN_PROJECT)_responder --read-only --cap-drop ALL \
+		--security-opt no-new-privileges -e PYTHONPATH=/src -e READ_GATEWAY_URL=http://read-gateway:8080 \
+		-e EXECUTOR_URL=http://executor:8092 $(if $(t0),-e FIXTURE_T0=$(t0)) \
+		-v $(CURDIR)/agent:/src:ro -v $(CURDIR)/catalog:/catalog:ro --entrypoint python \
+		$$($(COMPOSE) config --images responder | grep '/responder:') \
+		/src/tests/record_fixtures.py | gzip -9n > agent/tests/fixtures/$(name).json.gz.tmp
+	@mv agent/tests/fixtures/$(name).json.gz.tmp agent/tests/fixtures/$(name).json.gz
+	@echo "agent/tests/fixtures/$(name).json.gz: $$(wc -c < agent/tests/fixtures/$(name).json.gz) bytes"
+
 keys: ## Approver Ed25519 key pair in secrets/approver/ (private key host only); force=1 rotates
 	@uv run --quiet --frozen --package executor python scripts/keys.py $(if $(force),--force)
 
