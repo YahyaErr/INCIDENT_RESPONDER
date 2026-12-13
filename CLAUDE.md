@@ -266,7 +266,7 @@ enforces it (words, scenario ids, flag names and params, control port paths).
 
 ## Responder (Phase 4 Part E, Phase 5; responder/README.md)
 - The responder = the container the incident responder works in: the agent's orchestrator
-  (uvicorn agent.main:app, port 8000) plus the human tools. Image incident-lab/responder:1.1.0
+  (uvicorn agent.main:app, port 8000) plus the human tools. Image incident-lab/responder:1.2.0
   (python alpine), uid 10002, read_only, cap_drop ALL, no-new-privileges, init, no ports.
   Networks responder, ops, egress, approval; one mount: catalog/ read-only. Env:
   READ_GATEWAY_URL, EXECUTOR_URL, RESPONDER_ID, AGENT_MODE, CATALOG_DIR, HTTPS_PROXY, NO_PROXY,

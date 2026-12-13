@@ -60,7 +60,7 @@ scrape_configs:
     metrics_path: /agent-metrics
     static_configs:
       - targets: ["read-gateway:8080"]
-        labels: { service: responder }
+        labels: { service: agent }
 
   - job_name: postgres-exporter
     static_configs:

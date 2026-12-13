@@ -44,7 +44,7 @@ DB metrics exist only in services with a database (orders, inventory, payments, 
 | `job_duration_seconds` | histogram | service | notifier | Time to handle one job |
 | `last_job_processed_timestamp_seconds` | gauge | service | notifier | Unix time of the last successful job (starts at process start) |
 
-## Agent metrics (responder:9000, Prometheus job `agent` via read-gateway /agent-metrics)
+## Agent metrics (responder:9000, Prometheus job `agent` via read-gateway /agent-metrics; service="agent")
 
 | Name | Type | Labels | Meaning |
 |---|---|---|---|

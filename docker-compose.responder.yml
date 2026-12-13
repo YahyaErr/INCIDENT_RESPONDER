@@ -152,12 +152,12 @@ services:
   # secrets but its own (ops-db role agent, the Gemini key). make responder-shell;
   # make check-responder-isolation.
   responder:
-    image: incident-lab/responder:1.1.0
+    image: incident-lab/responder:1.2.0
     build:
       context: .
       dockerfile: responder/Dockerfile
       args:
-        SERVICE_VERSION: 1.1.0
+        SERVICE_VERSION: 1.2.0
     restart: unless-stopped
     init: true
     # OPS_DATABASE_URL (role agent), GOOGLE_API_KEY.

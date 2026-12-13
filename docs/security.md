@@ -202,7 +202,7 @@ no-new-privileges; writable only `/data` (audit volume).
 
 | Property | Value |
 |---|---|
-| Image | `incident-lab/responder:1.1.0` (python 3.12 alpine: the agent's orchestrator + the stdlib tools, ~266 MB) |
+| Image | `incident-lab/responder:1.2.0` (python 3.12 alpine: the agent's orchestrator + the stdlib tools, ~266 MB) |
 | User | 10002, not root; `read_only` (no tmpfs), `cap_drop: ALL`, `no-new-privileges`, `init` |
 | Networks | `responder`, `ops`, `egress`, `approval`; no ports, no Docker socket |
 | Mounts | `catalog/` read-only (policy, SLOs, escalation, runbooks) |

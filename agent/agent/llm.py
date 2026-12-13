@@ -97,7 +97,7 @@ class Caller:
                 result = await asyncio.wait_for(run(), timeout=self.config.llm_timeout_s + 5)
             except Exception as exc:  # noqa: BLE001 - classified, recorded, retried or raised
                 last = exc
-                error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                error = f"{type(exc).__name__}: {str(exc)[:1200]}"  # quota details are at the end
                 metrics.LLM_ERRORS.labels(metrics.label(), self.stage, type(exc).__name__).inc()
                 await self.record(
                     "llm_call",
